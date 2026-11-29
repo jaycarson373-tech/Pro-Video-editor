@@ -8,9 +8,9 @@ const FPS = 60, WORKERS = 4, root = __dirname, out = path.join(root, 'out');
   fs.rmSync(frames, { recursive: true, force: true }); fs.mkdirSync(frames, { recursive: true });
   const browser = await chromium.launch();
   const open = async () => {
-    const p = await browser.newPage({ viewport: { width: 1080, height: 1920 } });
+    const p = await browser.newPage({ viewport: process.env.PAGE ? { width: 1920, height: 1080 } : { width: 1080, height: 1920 } });
     p.on('pageerror', e => { console.error('page error:', e.message); process.exit(1); });
-    await p.goto('file://' + path.join(root, 'elyzi-promo.html'));
+    await p.goto('file://' + path.join(root, process.env.PAGE || 'elyzi-promo.html'));
     await p.evaluate(() => window.ready);
     return p;
   };
@@ -32,6 +32,6 @@ const FPS = 60, WORKERS = 4, root = __dirname, out = path.join(root, 'out');
   await browser.close();
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-framerate', String(FPS), '-i', path.join(frames, 'f%05d.jpg'), '-i', path.join(out, 'audio.wav'),
     '-c:v', 'libx264', '-preset', 'slow', '-crf', '18', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-af', 'volume=2.5dB,alimiter=limit=0.84:attack=1:release=50:level=false', '-c:a', 'aac', '-b:a', '256k', '-shortest', '-movflags', '+faststart',
-    path.join(root, 'elyzi-promo.mp4')]);
+    path.join(root, process.env.OUT || 'elyzi-promo.mp4')]);
   console.log(`exported ${total} frames`);
 })();

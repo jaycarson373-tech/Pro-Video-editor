@@ -1,6 +1,7 @@
-# Inlines the font and the pyramid artwork into src.html -> elyzi-promo.html (one self-contained file).
+# Inlines the font and the pyramid artwork -> elyzi-promo.html (9:16) and elyzi-promo-16x9.html (16:9).
 import base64, pathlib
 here = pathlib.Path(__file__).parent
-src = (here / 'src.html').read_text()
 b64 = lambda p: base64.b64encode((here / p).read_bytes()).decode()
-(here / 'elyzi-promo.html').write_text(src.replace('__MANROPE__', b64('assets/Manrope.woff2')).replace('__PYRAMID__', b64('assets/pyramid.jpg')))
+font, pyr = b64('assets/Manrope.woff2'), b64('assets/pyramid.jpg')
+for src, out in (('src.html', 'elyzi-promo.html'), ('src-16x9.html', 'elyzi-promo-16x9.html')):
+    (here / out).write_text((here / src).read_text().replace('__MANROPE__', font).replace('__PYRAMID__', pyr))

@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Elyzi — Hold ELYZI. Earn HYPE.</title>
+<style>
+  /* Manrope is embedded so the file works offline; system sans-serif is the fallback. */
+  @font-face { font-family: 'Manrope'; src: url(data:font/woff2;base64,__MANROPE__) format('woff2'); font-weight: 200 800; }
+  html, body { margin: 0; height: 100%; background: #0d1a1a; overflow: hidden; }
+  body { display: grid; place-items: center; font-family: 'Manrope', system-ui, sans-serif; }
+  #stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #ui { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 12px; padding-bottom: 7%;
+        background: linear-gradient(transparent 55%, rgba(8,63,64,.35)); transition: opacity .2s; }
+  #ui.hide { opacity: 0; pointer-events: none; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  button { font: 700 clamp(11px, 1.6vh, 16px)/1 'Manrope', system-ui, sans-serif; letter-spacing: .02em; color: #083f40; cursor: pointer;
+           padding: 1.1em 1.6em; border-radius: 10px; border: 1px solid #c9d8d1; background: rgba(250,251,247,.92); }
+  button.primary { background: #083f40; color: #fafbf7; border-color: #083f40; }
+  button:hover { filter: brightness(1.08); }
+  button[disabled] { opacity: .5; cursor: default; }
+  #status { color: #083f40; font: 600 clamp(10px, 1.3vh, 13px)/1.4 system-ui, sans-serif; min-height: 1.4em; text-align: center; }
+  #clock { position: absolute; top: 2%; right: 3%; color: #083f40; font: 600 clamp(10px, 1.4vh, 14px)/1 ui-monospace, monospace;
+           background: rgba(250,251,247,.85); border: 1px solid #dbe5df; padding: .4em .6em; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1920" height="1080"></canvas>
+  <div id="ui">
+    <div id="clock">00:00</div>
+    <div class="row">
+      <button id="play" class="primary" type="button">▶ Play</button>
+      <button id="replay" type="button">↻ Replay</button>
+      <button id="download" type="button">⬇ Download video</button>
+    </div>
+    <div id="status"></div>
+  </div>
+</div>
+<script>
+/*
+  Elyzi (ELYZI) — 15 s 16:9 promo, 1920x1080, drawn on a canvas from a master clock (render(t), t = 0..15).
+  Copy and numbers come from elyzi.fun. Sound is Web Audio (no files); "Download video" records canvas + audio to .webm.
+  Beat grid: 120 BPM, one beat = 0.5 s.
+*/
+const W = 1920, H = 1080, DUR = 15;
+const C = { paper: '#fafbf7', ink: '#083f40', teal: '#087e7f', teal2: '#0fa3a1', mint: '#ddf1e7', mint2: '#bfe6d6', muted: '#617674', line: '#dbe5df', hype: '#4fe0c0' };
+const FONT = "'Manrope', system-ui, sans-serif";
+const SAFE_X = 80, MAXW = W - SAFE_X * 2;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+// ------------------------------------------------------------------ helpers
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const easeOutExpo = x => { x = clamp(x); return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const easeOutBack = x => { x = clamp(x); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const easeOut3 = x => 1 - Math.pow(1 - clamp(x), 3);
+const easeIn2 = x => { x = clamp(x); return x * x; };
+const easeInOut = x => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+function env(t, times, decay) { let v = 0; for (const ti of times) if (t >= ti - 1e-6) v = Math.max(v, Math.exp(-(t - ti) * decay)); return v; }
+function setFont(size, weight = 800, ls = -0.035) { ctx.font = `${weight} ${size}px ${FONT}`; ctx.letterSpacing = (size * ls) + 'px'; }
+function textW(s, size, weight = 800, ls) { ctx.save(); setFont(size, weight, ls); const w = ctx.measureText(s).width; ctx.restore(); return w; }
+function rrect(x, y, w, h, r, fill, stroke, lw = 2) {
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+const SPR = {};
+function sprite(col) {
+  if (SPR[col]) return SPR[col];
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return (SPR[col] = c);
+}
+function soft(x, y, r, col, a = 1) { if (a <= 0 || r <= 0) return; ctx.save(); ctx.globalAlpha = Math.min(1, a); ctx.drawImage(sprite(col), x - r, y - r, r * 2, r * 2); ctx.restore(); }
+
+// ------------------------------------------------------------------ art
+let PYR = null, GRAIN;
+function pyramid(cx, cy, size, o = {}) {
+  if (!PYR) return;
+  const a = o.alpha ?? 1; if (a <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.translate(cx, cy); ctx.rotate(o.rot || 0); ctx.scale(o.s || 1, o.s || 1);
+  // contact shadow
+  ctx.save(); ctx.filter = 'blur(22px)'; ctx.fillStyle = 'rgba(8,63,64,.18)';
+  ctx.beginPath(); ctx.ellipse(0, size * 0.3, size * 0.36, size * 0.045, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.drawImage(PYR, -size / 2, -size / 2, size, size);
+  ctx.restore();
+  // a light sweep across the glass
+  if (o.sheen != null && o.sheen > 0 && o.sheen < 1) {
+    ctx.save(); ctx.globalAlpha = a * 0.55; ctx.globalCompositeOperation = 'screen';
+    ctx.beginPath(); ctx.moveTo(cx, cy - size * 0.29); ctx.lineTo(cx + size * 0.36, cy + size * 0.26); ctx.lineTo(cx - size * 0.36, cy + size * 0.26); ctx.closePath(); ctx.clip();
+    const x = cx + lerp(-size * 0.6, size * 0.6, o.sheen);
+    const g = ctx.createLinearGradient(x - 90, cy - size / 2, x + 90, cy + size / 2);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,.95)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g; ctx.fillRect(cx - size, cy - size, size * 2, size * 2);
+    ctx.restore();
+  }
+}
+// pyramid geometry in screen space (apex and base) for a given placement, matching the artwork
+const pyrApex = (cx, cy, size) => [cx, cy - size * 0.31];
+function backdrop(t, dark = 0) {
+  ctx.fillStyle = C.paper; ctx.fillRect(0, 0, W, H);
+  const gx = W * (0.5 + 0.08 * Math.sin(t * 0.5)), gy = H * (0.55 + 0.04 * Math.cos(t * 0.4));
+  const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, W * 0.95);
+  g.addColorStop(0, 'rgba(191,230,214,.75)'); g.addColorStop(1, 'rgba(250,251,247,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // fine survey grid like the site's figure plates
+  ctx.strokeStyle = 'rgba(8,63,64,.05)'; ctx.lineWidth = 1.5;
+  for (let x = 60; x < W; x += 120) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 60; y < H; y += 120) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  if (dark > 0) { ctx.fillStyle = `rgba(8,63,64,${dark})`; ctx.fillRect(0, 0, W, H); }
+}
+function plateLabel(t, left, right, a = 1) { // "FIG. 01 · THE ELYZI PYRAMID" style corner labels
+  ctx.save(); ctx.globalAlpha = a * 0.8; setFont(24, 700, 0.18); ctx.fillStyle = C.muted;
+  ctx.textAlign = 'left'; ctx.fillText(left, SAFE_X, H - 230);
+  ctx.textAlign = 'right'; ctx.fillText(right, W - SAFE_X, H - 230);
+  ctx.restore();
+}
+// HYPE coin: a mint disc with a teal rim and an H mark
+function coin(x, y, r, t, o = {}) {
+  const a = o.alpha ?? 1; if (a <= 0) return;
+  if (o.vy) for (let i = 5; i >= 1; i--) { ctx.globalAlpha = a * 0.06 * (6 - i); ctx.fillStyle = C.teal; ctx.beginPath(); ctx.arc(x, y - o.vy * i / 60, r, 0, Math.PI * 2); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  const sq = Math.max(0.2, Math.abs(Math.cos(t * (o.spin ?? 4) + (o.ph || 0))));
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(sq, 1);
+  ctx.shadowColor = 'rgba(8,63,64,.25)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 8;
+  const g = ctx.createLinearGradient(-r, -r, r, r); g.addColorStop(0, '#e9fbf3'); g.addColorStop(0.5, C.hype); g.addColorStop(1, C.teal);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = r * 0.1; ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.beginPath(); ctx.arc(0, 0, r * 0.88, Math.PI * 1.05, Math.PI * 1.6); ctx.stroke();
+  ctx.strokeStyle = 'rgba(8,63,64,.45)'; ctx.lineWidth = r * 0.07; ctx.beginPath(); ctx.arc(0, 0, r * 0.74, 0, Math.PI * 2); ctx.stroke();
+  setFont(r * 0.9, 800, 0); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.ink; ctx.fillText('H', 0, r * 0.05);
+  ctx.restore();
+}
+function rings(t, t0, cx, cy, o = {}) {
+  const k = t - t0, life = o.life || 1.0; if (k < 0 || k > life) return;
+  for (let j = 0; j < (o.n || 2); j++) {
+    const pj = easeOut3(clamp((k - j * 0.09) / life)); if (pj <= 0) continue;
+    const r = (o.r0 || 40) + pj * (o.r1 || 700);
+    ctx.save(); ctx.globalAlpha = (1 - pj) * 0.8;
+    ctx.strokeStyle = j % 2 ? C.teal2 : C.teal; ctx.lineWidth = (o.lw || 14) * (1 - pj) + 1.5;
+    ctx.beginPath(); ctx.ellipse(cx, cy, r, r * (o.flat ?? 1), 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+}
+function wallet(x, y, s, lit, label) { // a holder wallet chip
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.shadowColor = 'rgba(8,63,64,.16)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
+  rrect(-74, -46, 148, 92, 18, '#ffffff', lit > 0.05 ? C.teal : C.line, 2 + 3 * lit);
+  ctx.shadowColor = 'transparent';
+  rrect(-54, -24, 30, 22, 5, lit > 0.05 ? C.hype : C.mint);
+  setFont(22, 700, 0); ctx.textAlign = 'right'; ctx.fillStyle = C.ink; ctx.fillText(label, 58, -6);
+  ctx.fillStyle = lit > 0.05 ? C.teal : C.muted; setFont(20, 700, 0); ctx.fillText(lit > 0.05 ? '+HYPE' : 'holder', 58, 26);
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ headlines (16:9: left column, sentence case, like the site's hero)
+const HEADS = [
+  { t0: 0.25, out: 2.45, lines: [['Hold ELYZI.', C.ink], ['Earn HYPE.', C.teal]], sub: 'Project fees go to holders.' },
+  { t0: 2.5, out: 4.45, lines: [['All project fees', C.ink], ['go to holders.', C.teal]], sub: 'Paid out in HYPE on Elysium.' },
+  { t0: 4.5, out: 7.45, lines: [['Half pays out now.', C.ink], ['Half is saved', C.teal], ['for later.', C.teal]], sub: 'Each payout also draws on the reserve.' },
+  { t0: 7.5, out: 9.95, lines: [['HYPE to holders', C.ink], ['every 15 minutes.', C.teal]], sub: 'No staking required.' },
+  { t0: 10.0, out: 12.45, lines: [['Hold longer.', C.ink], ['Weigh up to 2×.', C.teal]], sub: ['Hold 100,000+ ELYZI. Each batch', 'gains weight over seven days.'] },
+];
+const HX = 150, HMAXW = 680;
+function headline(t) {
+  const h = HEADS.find(h => t >= h.t0 && t < h.out);
+  if (!h) return;
+  const k = t - h.t0, outK = P(t, h.out - 0.08, h.out);
+  const base = Math.min(116, ...h.lines.map(([s]) => HMAXW / textW(s, 100, 800, -0.045) * 100));
+  const blockH = h.lines.length * base * 1.02;
+  const y0 = H / 2 - blockH / 2 - 30;
+  const drawBlock = (scale, alpha) => {
+    ctx.save();
+    ctx.translate(HX, y0 + blockH / 2); ctx.scale(scale, scale); ctx.translate(-HX, -(y0 + blockH / 2));
+    let yy = y0;
+    // eyebrow like the site: a small teal triangle + ELYZI (3,3)
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = C.teal; ctx.beginPath(); ctx.moveTo(HX + 2, yy - 34); ctx.lineTo(HX + 22, yy - 34); ctx.lineTo(HX + 12, yy - 52); ctx.closePath(); ctx.fill();
+    setFont(22, 800, 0.2); ctx.textAlign = 'left'; ctx.fillStyle = C.ink; ctx.fillText('ELYZI (3,3)', HX + 38, yy - 34);
+    for (const [s, col] of h.lines) {
+      setFont(base, 800, -0.045);
+      yy += base * 0.98;
+      ctx.shadowColor = col === C.teal ? 'rgba(15,163,161,.25)' : 'rgba(8,63,64,.12)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 5;
+      ctx.fillStyle = col; ctx.fillText(s, HX - base * 0.04, yy);
+      yy += base * 0.06;
+    }
+    ctx.shadowColor = 'transparent';
+    setFont(30, 500, 0); ctx.fillStyle = C.muted; ctx.globalAlpha = alpha * clamp((k - 0.2) / 0.2);
+    [].concat(h.sub).forEach((l, i) => ctx.fillText(l, HX, yy + 70 + i * 42));
+    ctx.restore();
+  };
+  const sc = tt => lerp(1.4, 1.0, easeOutBack(tt / 0.28));
+  if (k < 0.12) for (let f = 5; f >= 1; f--) drawBlock(sc(Math.max(0, k - f / 60)), 0.1 * (6 - f) / 5);
+  drawBlock(sc(k) * (1 + 0.008 * k) * lerp(1, 1.05, outK), 1 - outK);
+}
+
+// ------------------------------------------------------------------ scenes (visuals live in the right half, like the site's figure plate)
+const RX = 1400, RY = 540;
+function figPlate(t, left, right, a = 1) { // the site's "FIG. 01 · THE ELYZI PYRAMID" plate
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.shadowColor = 'rgba(8,63,64,.06)'; ctx.shadowBlur = 40;
+  rrect(RX - 440, 90, 880, 900, 28, 'rgba(255,255,255,.55)', 'rgba(219,229,223,.9)', 2);
+  ctx.shadowColor = 'transparent';
+  setFont(20, 700, 0.2); ctx.fillStyle = C.muted;
+  ctx.textAlign = 'left'; ctx.fillText(left, RX - 410, 132);
+  ctx.textAlign = 'right'; ctx.fillText(right, RX + 410, 132);
+  ctx.restore();
+}
+function plateFoot(t, left, right, a = 1) {
+  ctx.save(); ctx.globalAlpha = a * 0.85; setFont(20, 700, 0.2); ctx.fillStyle = C.muted;
+  ctx.textAlign = 'left'; ctx.fillText(left, RX - 410, 958);
+  ctx.textAlign = 'right'; ctx.fillText(right, RX + 410, 958);
+  ctx.restore();
+}
+function sHook(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 0, 0.3));
+  const land = 0.55, e = easeOutBack(P(t, 0.0, land));
+  pyramid(RX, lerp(1300, 560, e), 760, { s: lerp(0.9, 1, e), sheen: P(t, 1.0, 1.9) });
+  if (t >= land) rings(t, land, RX, 560 + 760 * 0.3, { r0: 110, r1: 420, lw: 10, life: 0.8, flat: 0.16 });
+  for (let i = 0; i < 7; i++) {
+    const t0 = 1.0 + i * 0.18, k = t - t0; if (k < 0 || k > 0.5) continue;
+    const p = easeIn2(k / 0.5), x = RX - 360 + hash(i * 3) * 720;
+    coin(lerp(x, RX, p * 0.7), lerp(60, 520, p), 34, t, { vy: 2000 * p, ph: i, alpha: 1 - P(k, 0.42, 0.5) });
+  }
+  plateFoot(t, 'BUILT ON ELYSIUM', 'PAID IN HYPE', P(t, 0.8, 1.2));
+}
+function sFees(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 02', 'FEE ROUTING');
+  const pc = [RX, 400], ps = 480;
+  pyramid(pc[0], pc[1], ps, { s: 1 + 0.02 * env(t, [2.5], 8) });
+  const WALLETS = [[RX - 330, 800], [RX - 110, 840], [RX + 110, 840], [RX + 330, 800]];
+  WALLETS.forEach(([x, y], i) => {
+    const arrive = 3.0 + i * 0.22, k = t - (arrive - 0.45);
+    if (k >= 0 && k < 0.45) {
+      const p = easeInOut(k / 0.45), sx = pc[0], sy = pc[1] + 40;
+      const x2 = lerp(sx, x, p), y2 = lerp(sy, y - 40, p) - Math.sin(Math.PI * p) * 160;
+      for (let s = 4; s >= 1; s--) soft(x2 - (x - sx) * s * 0.012, y2 + s * 8, 24, 'rgba(79,224,192,.6)', 0.5 - s * 0.1);
+      coin(x2, y2, 30, t, { ph: i });
+    }
+    const lit = t >= arrive ? Math.exp(-(t - arrive) * 1.2) * 0.6 + 0.4 : 0;
+    const s = 1 + 0.12 * env(t, [arrive], 9);
+    wallet(x, y, 0.95 * s * lerp(0.6, 1, easeOutBack(P(t, 2.6 + i * 0.06, 2.9 + i * 0.06))), lit, ['0x7a…', '0x3f…', '0xc1…', '0x9e…'][i]);
+    if (t >= arrive) rings(t, arrive, x, y, { r0: 50, r1: 140, lw: 8, life: 0.5, n: 1 });
+  });
+}
+function vessel(x, y, w, h, fill, title, sub, col, t, pulse) {
+  ctx.save();
+  const s = 1 + 0.06 * pulse;
+  ctx.translate(x, y); ctx.scale(s, s);
+  ctx.shadowColor = 'rgba(8,63,64,.14)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
+  rrect(-w / 2, -h, w, h, 26, '#ffffff', C.line, 2);
+  ctx.shadowColor = 'transparent';
+  ctx.save(); ctx.beginPath(); ctx.roundRect(-w / 2, -h, w, h, 26); ctx.clip();
+  const lev = -h * fill;
+  const g = ctx.createLinearGradient(0, lev, 0, 0); g.addColorStop(0, col); g.addColorStop(1, C.teal);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(-w / 2, 0);
+  for (let xx = -w / 2; xx <= w / 2; xx += 8) ctx.lineTo(xx, lev + Math.sin(xx * 0.05 + t * 5) * 7);
+  ctx.lineTo(w / 2, 0); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  setFont(96, 800, -0.03); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('50%', 0, 100);
+  setFont(28, 800, 0.02); ctx.fillStyle = C.teal; ctx.fillText(title, 0, 146);
+  setFont(24, 600, 0); ctx.fillStyle = C.muted; ctx.fillText(sub, 0, 182);
+  ctx.restore();
+}
+function sSplit(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 03', 'PAYOUT / RESERVE');
+  const src = [RX, 210];
+  coin(src[0], src[1], 50, t, { spin: 3, alpha: easeOutBack(P(t, 4.5, 4.8)) });
+  const L = [RX - 210, 720], R = [RX + 210, 720], VH = 340;
+  for (const [tx, ty, side] of [[L[0], L[1] - VH + 20, 0], [R[0], R[1] - VH + 20, 1]]) {
+    if (t < 4.6) continue;
+    for (let j = 0; j < 14; j++) {
+      const p = ((t - 4.6) * 1.4 + j / 14 + hash(j + side * 30)) % 1;
+      const x = lerp(src[0], tx, easeInOut(p)), y = lerp(src[1] + 46, ty, easeIn2(p)) - Math.sin(Math.PI * p) * 40;
+      soft(x, y, 20, side ? 'rgba(15,163,161,.85)' : 'rgba(79,224,192,.9)', Math.sin(Math.PI * p));
+    }
+  }
+  const fillL = 0.08 + 0.55 * easeOut3(P(t, 4.8, 7.2)), fillR = 0.08 + 0.7 * easeOut3(P(t, 4.8, 7.2));
+  const payouts = [5.5, 6.0, 6.5, 7.0];
+  vessel(L[0], L[1], 300, VH, fillL * (1 - 0.25 * env(t, payouts, 6)), 'NEXT HYPE PAYOUT', 'paid to holders', C.hype, t, env(t, [4.9], 8) + 0.5 * env(t, payouts, 10));
+  vessel(R[0], R[1], 300, VH, fillR, 'HOLDER RESERVE', 'for later payouts', C.teal2, t, env(t, [5.1], 8));
+  payouts.forEach((p0, i) => {
+    const k = t - p0; if (k < 0 || k > 0.6) return;
+    coin(L[0] - 170 - 120 * easeOut3(k / 0.6), L[1] - VH + 40 - 80 * Math.sin(Math.PI * k / 0.6), 26, t, { alpha: 1 - P(k, 0.4, 0.6), ph: i });
+  });
+}
+function sClock(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 04', 'PAYOUT ROUNDS');
+  const cx = RX, cy = 520, r = 250;
+  ctx.save(); ctx.shadowColor = 'rgba(8,63,64,.15)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 14;
+  ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(cx, cy, r + 36, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  for (let i = 0; i < 60; i++) {
+    const a = i / 60 * Math.PI * 2 - Math.PI / 2, big = i % 15 === 0;
+    ctx.strokeStyle = big ? C.ink : 'rgba(8,63,64,.25)'; ctx.lineWidth = big ? 6 : 2;
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * (r - (big ? 30 : 14)), cy + Math.sin(a) * (r - (big ? 30 : 14))); ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); ctx.stroke();
+  }
+  const ROUND = 0.6, tt = Math.max(0, t - 7.6), u = (tt % ROUND) / ROUND, a0 = -Math.PI / 2;
+  ctx.save(); ctx.strokeStyle = C.teal; ctx.lineWidth = 30; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy, r - 62, a0, a0 + Math.max(0.001, easeInOut(u)) * Math.PI * 2); ctx.stroke(); ctx.restore();
+  setFont(104, 800, -0.03); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('15', cx, cy + 18);
+  setFont(26, 700, 0.2); ctx.fillStyle = C.muted; ctx.fillText('MINUTES', cx, cy + 66);
+  for (let i = 0; i < 4; i++) {
+    const tc = 7.6 + (i + 1) * ROUND, k = t - tc; if (k < 0) continue;
+    if (k < 0.7) for (let j = 0; j < 6; j++) {
+      const a = j / 6 * Math.PI * 2 + i, d = easeOut3(k / 0.7) * 260;
+      coin(cx + Math.cos(a) * (r + d * 0.5), cy + Math.sin(a) * (r + d * 0.5) * 0.8, 24, t, { alpha: 1 - P(k, 0.5, 0.7), ph: j });
+    }
+    rings(t, tc, cx, cy, { r0: r + 36, r1: 160, lw: 10, life: 0.6, n: 1 });
+  }
+  const done = Math.min(4, Math.max(0, Math.floor((t - 7.6) / ROUND)));
+  ctx.save(); ctx.globalAlpha = P(t, 7.7, 7.9); setFont(26, 700, 0.14); ctx.textAlign = 'center'; ctx.fillStyle = C.teal;
+  ctx.fillText(`PAYOUT ROUND ${String(done + 1).padStart(2, '0')}`, cx, cy + r + 110); ctx.restore();
+  plateFoot(t, 'EVERY 15 MINUTES', 'PAID IN HYPE', P(t, 8.4, 8.8));
+}
+function sWeight(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 05', 'REWARD WEIGHT');
+  const x0 = RX - 360, x1 = RX + 380, base = 840, top = 400;
+  ctx.strokeStyle = C.line; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x0, top - 30); ctx.lineTo(x0, base); ctx.lineTo(x1 + 20, base); ctx.stroke();
+  const p = easeInOut(P(t, 10.1, 11.6));
+  for (let d = 0; d <= 7; d++) {
+    const x = lerp(x0, x1, d / 7);
+    ctx.fillStyle = C.muted; setFont(22, 700, 0); ctx.textAlign = 'center'; ctx.fillText(d === 0 ? 'DAY 0' : d === 7 ? 'DAY 7' : String(d), x, base + 44);
+  }
+  [[1, '1×'], [2, '2×']].forEach(([m, l]) => {
+    const y = lerp(base, top, m / 2);
+    ctx.save(); ctx.setLineDash([10, 12]); ctx.strokeStyle = 'rgba(8,63,64,.2)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); ctx.restore();
+    setFont(26, 800, 0); ctx.textAlign = 'right'; ctx.fillStyle = C.muted; ctx.fillText(l, x0 - 14, y + 9);
+  });
+  ctx.save(); ctx.lineWidth = 11; ctx.lineCap = 'round'; ctx.strokeStyle = C.teal; ctx.shadowColor = 'rgba(15,163,161,.4)'; ctx.shadowBlur = 18;
+  ctx.beginPath();
+  for (let i = 0; i <= 60 * p; i++) { const u = i / 60, x = lerp(x0, x1, u), y = lerp(base, top, (1 + u) / 2); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+  ctx.stroke(); ctx.restore();
+  const hx = lerp(x0, x1, p), hy = lerp(base, top, (1 + p) / 2);
+  ctx.fillStyle = C.teal; ctx.beginPath(); ctx.arc(hx, hy, 16, 0, Math.PI * 2); ctx.fill();
+  setFont(22, 700, 0.14); ctx.textAlign = 'left'; ctx.fillStyle = C.muted; ctx.fillText('YOUR REWARD WEIGHT', x0 + 30, 200);
+  setFont(110, 800, -0.03); ctx.fillStyle = C.ink; ctx.fillText((1 + p).toFixed(2) + '×', x0 + 24, 318);
+}
+function sEnd(t) {
+  backdrop(t);
+  const k = t - 12.5, e = easeOutBack(clamp(k / 0.4));
+  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 12.5, 12.8));
+  pyramid(RX, 560, 760 * lerp(1.12, 1, e), { sheen: P(t, 13.0, 13.9) });
+  rings(t, 12.5, RX, 560 + 760 * 0.3, { r0: 140, r1: 400, lw: 10, life: 0.8, flat: 0.16 });
+  plateFoot(t, 'BUILT ON ELYSIUM', 'PAID IN HYPE', P(t, 12.8, 13.1));
+  // left column, like the site's hero
+  const ta = easeOutBack(P(t, 12.6, 12.9));
+  if (ta > 0) {
+    ctx.save(); ctx.globalAlpha = clamp(ta);
+    ctx.translate(HX, 470); ctx.scale(lerp(1.25, 1, ta), lerp(1.25, 1, ta)); ctx.translate(-HX, -470);
+    setFont(190, 800, -0.05); ctx.textAlign = 'left';
+    const w1 = ctx.measureText('elyzi').width;
+    ctx.fillStyle = C.ink; ctx.fillText('elyzi', HX - 8, 470);
+    ctx.fillStyle = C.teal2; ctx.fillText('.', HX - 8 + w1, 470);
+    ctx.restore();
+  }
+  const a2 = P(t, 12.95, 13.15);
+  if (a2 > 0) {
+    ctx.save(); ctx.globalAlpha = a2; setFont(60, 800, -0.03); ctx.textAlign = 'left';
+    ctx.fillStyle = C.ink; ctx.fillText('Hold ELYZI.', HX, 575);
+    ctx.fillStyle = C.teal; ctx.fillText('Earn HYPE.', HX + textW('Hold ELYZI.', 60, 800, -0.03) + 24, 575);
+    ctx.restore();
+  }
+  const a3 = easeOutBack(P(t, 13.2, 13.5));
+  if (a3 > 0) {
+    ctx.save(); ctx.globalAlpha = clamp(a3);
+    const bw = 340, bh = 84, y = 640;
+    rrect(HX, y, bw, bh, 12, C.ink);
+    setFont(34, 800, 0); ctx.textAlign = 'center'; ctx.fillStyle = C.paper; ctx.fillText('elyzi.fun  →', HX + bw / 2, y + 55);
+    ctx.restore();
+  }
+  ctx.save(); ctx.globalAlpha = P(t, 13.5, 13.8) * 0.9; setFont(20, 700, 0.12); ctx.textAlign = 'left'; ctx.fillStyle = C.muted;
+  ctx.fillText('ELYSIUM  ·  REWARDS AWAITING ACTIVATION', HX, 790); ctx.restore();
+}
+// ------------------------------------------------------------------ frame
+const SLAMS = HEADS.map(h => h.t0).concat([12.6]);
+const IMPACTS = [0.55, 12.5];
+function render(t) {
+  t = clamp(t, 0, DUR - 1e-4);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0; ctx.filter = 'none';
+  const hold = t > 14.6;                                   // last frame is perfectly still
+  const ss = Math.min(t, 14.6);
+  const drift = 1.012 + 0.01 * Math.sin(ss * 0.7);
+  const punch = 1 + 0.03 * env(t, SLAMS, 10);
+  const shake = 8 * env(t, SLAMS, 15) + 14 * env(t, IMPACTS, 10);
+  ctx.save();
+  ctx.translate(W / 2 + (hold ? 0 : Math.sin(ss * 0.5) * 8 + (hash(t * 133) - .5) * 2 * shake), H / 2 + (hold ? 0 : Math.cos(ss * 0.4) * 6 + (hash(t * 171) - .5) * 2 * shake));
+  ctx.scale(hold ? 1 : drift * punch, hold ? 1 : drift * punch);
+  ctx.translate(-W / 2, -H / 2);
+  if (t < 2.5) sHook(t);
+  else if (t < 4.5) sFees(t);
+  else if (t < 7.5) sSplit(t);
+  else if (t < 10) sClock(t);
+  else if (t < 12.5) sWeight(t);
+  else sEnd(t);
+  ctx.restore();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  headline(t);
+  const fl = 0.15 * env(t, SLAMS, 14);
+  if (fl > 0.01) { ctx.fillStyle = `rgba(255,255,255,${fl})`; ctx.fillRect(0, 0, W, H); }
+  // soft vignette + faint grain
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, H * 0.85);
+  vg.addColorStop(0, 'rgba(8,63,64,0)'); vg.addColorStop(1, 'rgba(8,63,64,.14)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalAlpha = 0.035; ctx.globalCompositeOperation = 'multiply';
+  const fr = Math.floor(ss * 30), ox = Math.floor(hash(fr) * 256), oy = Math.floor(hash(fr + 0.5) * 256);
+  for (let x = -ox; x < W; x += 256) for (let y = -oy; y < H; y += 256) ctx.drawImage(GRAIN, x, y);
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ sound (Web Audio, no files)
+function buildAudio(ac, out, t0) {
+  const sr = ac.sampleRate;
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const noise = d => { const b = ac.createBuffer(1, Math.ceil(d * sr), sr), c = b.getChannelData(0); for (let i = 0; i < c.length; i++) c[i] = rnd() * 2 - 1; return b; };
+  const master = ac.createGain(); master.gain.value = 0.7;
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.003; comp.release.value = 0.2;
+  master.connect(comp); comp.connect(out);
+  const at = s => t0 + s;
+  const midi = m => 440 * Math.pow(2, (m - 69) / 12);
+  // warm pad: Fmaj9 -> Dm9 -> Bbmaj7 -> C, two bars each (120 BPM)
+  const prog = [[53, 57, 60, 64, 67], [50, 57, 60, 65, 64], [46, 53, 57, 62, 65], [48, 55, 60, 64, 67]];
+  const padBus = ac.createGain(); padBus.gain.value = 0.16;
+  const padLp = ac.createBiquadFilter(); padLp.type = 'lowpass'; padLp.frequency.setValueAtTime(700, at(0)); padLp.frequency.linearRampToValueAtTime(2400, at(12.5)); padLp.frequency.linearRampToValueAtTime(1400, at(15));
+  padBus.connect(padLp); padLp.connect(master);
+  for (let i = 0; i < 8; i++) {
+    const chord = prog[i % 4], s = i * 2, e = Math.min(15, s + 2.1);
+    if (s >= 15) break;
+    chord.forEach((n, j) => {
+      for (const det of [-6, 6]) {
+        const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = midi(n) * Math.pow(2, det / 1200);
+        const g = ac.createGain(); g.gain.setValueAtTime(0, at(s)); g.gain.linearRampToValueAtTime(0.09, at(s + 0.25)); g.gain.setValueAtTime(0.09, at(e - 0.2)); g.gain.linearRampToValueAtTime(0, at(e));
+        o.connect(g); g.connect(padBus); o.start(at(s)); o.stop(at(e + 0.05));
+      }
+    });
+  }
+  // sub bass on the roots
+  for (let i = 0; i < 8; i++) {
+    const s = i * 2; if (s >= 15) break;
+    const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = midi(prog[i % 4][0] - 12);
+    const g = ac.createGain(); g.gain.setValueAtTime(0, at(s)); g.gain.linearRampToValueAtTime(0.32, at(s + 0.04)); g.gain.exponentialRampToValueAtTime(0.05, at(s + 1.9));
+    o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 2));
+  }
+  const kick = (s, v = 1) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(140, at(s)); o.frequency.exponentialRampToValueAtTime(45, at(s + 0.1));
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(0.85 * v, at(s + 0.004)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.38));
+    o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 0.4));
+  };
+  const hat = (s, v = 0.12) => {
+    const n = ac.createBufferSource(); n.buffer = noise(0.05);
+    const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 8000;
+    const g = ac.createGain(); g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.05));
+    n.connect(hp); hp.connect(g); g.connect(master); n.start(at(s));
+  };
+  const clap = (s, v = 0.3) => {
+    const n = ac.createBufferSource(); n.buffer = noise(0.2);
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1800; bp.Q.value = 0.8;
+    const g = ac.createGain(); g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.18));
+    n.connect(bp); bp.connect(g); g.connect(master); n.start(at(s));
+  };
+  const chime = (s, f, v = 0.22) => { // glassy payout chime
+    [1, 2.01, 3.02].forEach((m, i) => {
+      const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = f * m;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v / (i + 1), at(s + 0.005)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.9 / (i + 1)));
+      o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 1));
+    });
+  };
+  const clink = (s, v = 0.18) => {
+    [2350, 3760, 5210].forEach((f, i) => {
+      const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v / (i + 1), at(s + 0.002)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.25));
+      o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 0.3));
+    });
+  };
+  const whoosh = (s, d, v = 0.3) => {
+    const n = ac.createBufferSource(); n.buffer = noise(d);
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.1;
+    bp.frequency.setValueAtTime(300, at(s)); bp.frequency.exponentialRampToValueAtTime(6000, at(s + d));
+    const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v, at(s + d * 0.9)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + d));
+    n.connect(bp); bp.connect(g); g.connect(master); n.start(at(s));
+  };
+  const thump = (s, v = 0.8) => { // soft landing
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(80, at(s)); o.frequency.exponentialRampToValueAtTime(34, at(s + 0.6));
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v, at(s + 0.01)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 1.2));
+    o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 1.3));
+  };
+  // ---- the score
+  SLAMS.forEach(s => kick(s, 1));                         // a kick on every text slam
+  thump(0.55, 0.8); whoosh(0.0, 0.55, 0.25);              // the pyramid lands
+  for (let b = 2.5; b < 12.5; b += 0.5) { if (!SLAMS.includes(b)) kick(b, 0.55); hat(b + 0.25); }   // light four-on-the-floor under the explainer
+  for (let b = 3.0; b < 12.5; b += 1.0) clap(b + 0.5, 0.22);
+  [1.0, 1.18, 1.36, 1.54, 1.72, 1.9, 2.08].forEach((s, i) => clink(s + 0.45, 0.1));
+  [3.0, 3.22, 3.44, 3.66].forEach((s, i) => chime(s, midi(79 + [0, 2, 4, 7][i]), 0.2));       // coins reach holder wallets
+  [5.5, 6.0, 6.5, 7.0].forEach(s => clink(s, 0.16));                                         // payouts pop out
+  [8.2, 8.8, 9.4, 10.0].forEach((s, i) => chime(s, midi(84 + [0, 2, 4, 5][i]), 0.18));       // each 15-minute round
+  whoosh(11.9, 0.6, 0.3);
+  thump(12.5, 0.9); chime(12.65, midi(77), 0.25); chime(12.68, midi(84), 0.2);              // end card
+  chime(13.3, midi(81), 0.14);
+}
+async function renderAudioWav() {
+  const oac = new OfflineAudioContext(2, 48000 * DUR, 48000);
+  buildAudio(oac, oac.destination, 0);
+  const buf = await oac.startRendering();
+  const n = buf.length, ch = [buf.getChannelData(0), buf.getChannelData(1)];
+  const view = new DataView(new ArrayBuffer(44 + n * 4));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); view.setUint32(4, 36 + n * 4, true); w(8, 'WAVE'); w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 2, true);
+  view.setUint32(24, 48000, true); view.setUint32(28, 48000 * 4, true); view.setUint16(32, 4, true); view.setUint16(34, 16, true); w(36, 'data'); view.setUint32(40, n * 4, true);
+  for (let i = 0, o = 44; i < n; i++) for (let c = 0; c < 2; c++, o += 2) view.setInt16(o, Math.max(-1, Math.min(1, ch[c][i])) * 32767, true);
+  let bin = ''; const bytes = new Uint8Array(view.buffer); for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// ------------------------------------------------------------------ playback, controls, recording
+const ui = document.getElementById('ui'), clockEl = document.getElementById('clock'), statusEl = document.getElementById('status');
+const bPlay = document.getElementById('play'), bReplay = document.getElementById('replay'), bDl = document.getElementById('download');
+let ac = null, startAt = 0, playing = false, recorder = null;
+const fmt = s => `00:${String(Math.floor(s)).padStart(2, '0')}`;
+function showUI(on) { ui.classList.toggle('hide', !on); }
+async function begin(record) {
+  if (playing) return;
+  ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+  await ac.resume();
+  const out = ac.createGain(); out.connect(ac.destination);
+  let dest = null;
+  if (record) { dest = ac.createMediaStreamDestination(); out.connect(dest); }
+  startAt = ac.currentTime + 0.15;
+  buildAudio(ac, out, startAt);
+  if (record) {
+    const stream = cv.captureStream(60);
+    dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
+    const types = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const mime = types.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+    const chunks = [];
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 16000000, audioBitsPerSecond: 192000 });
+    recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'elyzi-promo-16x9.webm';
+      document.body.appendChild(a); a.click(); a.remove();
+      statusEl.textContent = 'Saved elyzi-promo-16x9.webm'; bDl.disabled = false;
+    };
+    render(0); recorder.start(); statusEl.textContent = 'Recording…'; bDl.disabled = true;
+  } else statusEl.textContent = '';
+  playing = true; showUI(false);
+  requestAnimationFrame(loop);
+}
+function loop() {
+  if (!playing) return;
+  const t = Math.max(0, ac.currentTime - startAt);
+  render(Math.min(t, DUR - 1e-4));
+  if (t >= DUR) {
+    playing = false; render(DUR - 1e-4);
+    if (recorder && recorder.state === 'recording') setTimeout(() => recorder.stop(), 250);
+    recorder = null; clockEl.textContent = fmt(DUR); showUI(true);
+    return;
+  }
+  requestAnimationFrame(loop);
+}
+bPlay.addEventListener('click', () => begin(false));
+bReplay.addEventListener('click', () => begin(false));
+bDl.addEventListener('click', () => begin(true));
+
+window.render = render;
+window.renderAudioWav = renderAudioWav;
+window.DUR = DUR;
+window.ready = (async () => {
+  try { await Promise.all([document.fonts.load(`800 100px ${FONT}`), document.fonts.load(`600 40px ${FONT}`)]); } catch (e) {}
+  // pyramid artwork (from elyzi.fun), feathered so its square edges disappear into the paper
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = 'data:image/jpeg;base64,__PYRAMID__'; });
+  const c = document.createElement('canvas'); c.width = c.height = 900;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 900, 900);
+  g.drawImage(img, 0, 0, 900, 900);
+  g.globalCompositeOperation = 'destination-in';
+  const m = g.createRadialGradient(450, 470, 250, 450, 470, 450); m.addColorStop(0, 'rgba(0,0,0,1)'); m.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = m; g.fillRect(0, 0, 900, 900);
+  g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#ffffff'; g.fillRect(0, 0, 900, 900);
+  PYR = c;
+  GRAIN = document.createElement('canvas'); GRAIN.width = GRAIN.height = 256;
+  const gg = GRAIN.getContext('2d'), id = gg.createImageData(256, 256);
+  for (let i = 0; i < id.data.length; i += 4) { const v = 200 + Math.floor(hash(i * 0.37) * 55); id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+  gg.putImageData(id, 0, 0);
+  return true;
+})();
+window.ready.then(() => { render(1.6); clockEl.textContent = fmt(0); });
+</script>
+</body>
+</html>
