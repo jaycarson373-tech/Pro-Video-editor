@@ -166,9 +166,9 @@ function wallet(x, y, s, lit, label) { // a holder wallet chip
 // ------------------------------------------------------------------ headlines (left column, sentence case; each line can land on its own beat)
 const HEADS = [
   { t0: 4.0, out: 5.95, lines: [['Hold ELYZI.', C.ink, 0], ['Earn HYPE.', C.teal, 0.5]] },
-  { t0: 6.0, out: 8.45, lines: [['Every', C.ink, 0], ['15 minutes.', C.teal, 0.5]] },
-  { t0: 8.5, out: 10.95, lines: [['Run by an', C.ink, 0], ['algorithm.', C.teal, 0.5]] },
-  { t0: 11.0, out: 12.95, lines: [['Hold longer.', C.ink, 0], ['Up to 2×.', C.teal, 0.5]] },
+  { t0: 6.0, out: 8.45, lines: [['HYPE drops', C.ink, 0], ['every 15 minutes.', C.teal, 0.5]] },
+  { t0: 8.5, out: 10.95, lines: [['No staking.', C.ink, 0], ['The algorithm pays.', C.teal, 0.5]] },
+  { t0: 11.0, out: 12.95, lines: [['Diamond hands', C.ink, 0], ['get 2× weight.', C.teal, 0.5]] },
 ];
 const HX = 150, HMAXW = 680;
 function slamLine(s, x, y, size, col, k, alpha) {
@@ -303,108 +303,122 @@ function sClock(t) {
     rings(t, tc, cx, cy, { r0: r + 36, r1: 160, lw: 10, life: 0.6, n: 1 });
   }
 }
-// 8.5-11  run by an algorithm: fees flow through a router and split by each holder's weight
+// 8.5-11  the algorithm: the pyramid streams HYPE out to a network of holders, each sized by weight
+const NODES = Array.from({ length: 22 }, (_, i) => {
+  const ring = i < 9 ? 0 : 1, k = ring ? i - 9 : i, n = ring ? 13 : 9;
+  const a = k / n * Math.PI * 2 + (ring ? 0.25 : 0) - Math.PI / 2;
+  return { a, r: ring ? 360 : 225, w: 1 + Math.round(hash(i * 7.3) * 10) / 10, hit: 8.9 + hash(i * 3.1) * 1.6 };
+});
 function sAlgo(t) {
   backdrop(t);
-  figPlate(t, 'FIG. 03', 'DISTRIBUTION');
-  const node = [RX, 300];
-  // router node with a rotating ring of ticks
-  ctx.save(); ctx.translate(node[0], node[1]);
-  ctx.shadowColor = 'rgba(8,63,64,.15)'; ctx.shadowBlur = 30; ctx.fillStyle = '#ffffff';
-  ctx.beginPath(); ctx.arc(0, 0, 78, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
-  ctx.rotate(t * 1.6);
-  for (let i = 0; i < 24; i++) { ctx.rotate(Math.PI / 12); ctx.fillStyle = i % 3 ? 'rgba(8,126,127,.35)' : C.teal; ctx.fillRect(58, -2, 14, 4); }
-  ctx.restore();
-  setFont(30, 800, 0.04); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('ƒ(x)', node[0], node[1] + 11);
-  // holders with different weights (illustrative): bars grow as HYPE flows in
-  const WTS = [1.0, 1.35, 2.0, 1.15, 1.7];
-  const n = WTS.length, bw = 110, gap = 40, x0 = RX - ((n - 1) * (bw + gap)) / 2, baseY = 880, maxH = 380;
-  const grow = easeOut3(P(t, 8.7, 10.6));
-  WTS.forEach((w, i) => {
-    const x = x0 + i * (bw + gap);
-    // particles: more stream to heavier weights
-    const streams = Math.round(3 + w * 4);
-    for (let j = 0; j < streams; j++) {
-      const p = ((t - 8.6) * 1.3 + j / streams + hash(i * 7 + j)) % 1;
-      if (t < 8.6) continue;
-      const px = lerp(node[0], x, easeInOut(p)), py = lerp(node[1] + 70, baseY - maxH * (w / 2) * grow - 10, easeIn2(p));
-      soft(px, py, 16, 'rgba(79,224,192,.9)', Math.sin(Math.PI * p));
+  figPlate(t, 'FIG. 03', 'THE ALGORITHM');
+  const cx = RX, cy = 560, spin = (t - 8.5) * 0.18;
+  // orbit guides
+  [225, 360].forEach(r => { ctx.save(); ctx.setLineDash([4, 10]); ctx.strokeStyle = 'rgba(8,63,64,.14)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(cx, cy, r, r * 0.92, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore(); });
+  NODES.forEach((nd, i) => {
+    const x = cx + Math.cos(nd.a + spin) * nd.r, y = cy + Math.sin(nd.a + spin) * nd.r * 0.92;
+    const on = t >= nd.hit;
+    // edge + travelling pulse
+    ctx.save(); ctx.strokeStyle = on ? 'rgba(8,126,127,.35)' : 'rgba(8,63,64,.08)'; ctx.lineWidth = on ? 2.5 : 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y); ctx.stroke(); ctx.restore();
+    const k = t - (nd.hit - 0.3);
+    if (k >= 0 && k < 0.3) { const p = easeIn2(k / 0.3); soft(lerp(cx, x, p), lerp(cy, y, p), 22, 'rgba(79,224,192,.95)', 1); }
+    if (on) { // repeat payouts keep flowing
+      const p = ((t - nd.hit) * 1.1 + hash(i)) % 1;
+      soft(lerp(cx, x, p), lerp(cy, y, p), 12, 'rgba(79,224,192,.8)', 0.7 * Math.sin(Math.PI * p));
     }
-    const h = maxH * (w / 2) * grow;
+    const r = (12 + nd.w * 9) * (1 + 0.5 * env(t, [nd.hit], 9));
     ctx.save();
-    ctx.shadowColor = 'rgba(8,63,64,.12)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
-    rrect(x - bw / 2, baseY - maxH, bw, maxH, 18, '#ffffff', C.line, 2);
-    ctx.shadowColor = 'transparent';
-    const g = ctx.createLinearGradient(0, baseY - h, 0, baseY); g.addColorStop(0, C.hype); g.addColorStop(1, C.teal);
-    if (h > 4) rrect(x - bw / 2 + 6, baseY - h, bw - 12, h - 6, 14, g);
+    ctx.shadowColor = 'rgba(8,63,64,.18)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 5;
+    ctx.fillStyle = on ? C.hype : '#ffffff'; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = 'transparent'; ctx.lineWidth = 3; ctx.strokeStyle = on ? C.teal : C.line; ctx.stroke();
     ctx.restore();
-    setFont(30, 800, 0); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText(w.toFixed(2) + '×', x, baseY + 48);
+    if (on) rings(t, nd.hit, x, y, { r0: r, r1: 50, lw: 6, life: 0.45, n: 1 });
   });
+  // the core: a small glass pyramid, pulsing on every payout
+  const pulse = 1 + 0.06 * env(t, NODES.map(n => n.hit), 8);
+  soft(cx, cy, 220, 'rgba(79,224,192,.45)', 0.8);
+  pyramid(cx, cy + 10, 300 * pulse, { sheen: P(t, 9.2, 10.2) });
+  // live counter of holders paid
+  const paid = NODES.filter(n => t >= n.hit).length;
+  ctx.save(); setFont(22, 700, 0.18); ctx.textAlign = 'left'; ctx.fillStyle = C.muted; ctx.fillText('HOLDERS PAID', RX - 410, 958);
+  setFont(22, 800, 0.05); ctx.textAlign = 'right'; ctx.fillStyle = C.teal; ctx.fillText(`${paid} / ${NODES.length}`, RX + 410, 958); ctx.restore();
 }
-// 11-13  hold longer, up to 2x
+// 11-13  hold longer: the multiplier races from 1.00x to 2.00x as seven days fill the ring
 function sWeight(t) {
   backdrop(t);
-  figPlate(t, 'FIG. 04', 'REWARD WEIGHT');
-  const x0 = RX - 360, x1 = RX + 380, base = 840, top = 400;
-  ctx.strokeStyle = C.line; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(x0, top - 30); ctx.lineTo(x0, base); ctx.lineTo(x1 + 20, base); ctx.stroke();
-  const p = easeInOut(P(t, 11.1, 12.5));
-  for (let d = 0; d <= 7; d++) {
-    const x = lerp(x0, x1, d / 7);
-    ctx.fillStyle = C.muted; setFont(22, 700, 0); ctx.textAlign = 'center'; ctx.fillText(d === 0 ? 'DAY 0' : d === 7 ? 'DAY 7' : String(d), x, base + 44);
+  figPlate(t, 'FIG. 04', 'HOLD MULTIPLIER');
+  const cx = RX, cy = 540, r = 300;
+  const p = easeInOut(P(t, 11.1, 12.3));
+  const done = t >= 12.3;
+  // 7-day ring
+  ctx.save(); ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(8,63,64,.08)'; ctx.lineWidth = 40; ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+  const g = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r); g.addColorStop(0, C.hype); g.addColorStop(1, C.teal);
+  ctx.strokeStyle = g; ctx.shadowColor = 'rgba(15,163,161,.45)'; ctx.shadowBlur = 24;
+  ctx.beginPath(); ctx.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + Math.max(0.001, p) * Math.PI * 2); ctx.stroke();
+  ctx.restore();
+  for (let d = 0; d < 7; d++) { // day markers
+    const a = -Math.PI / 2 + (d + 1) / 7 * Math.PI * 2, lit = p >= (d + 1) / 7 - 1e-3;
+    ctx.fillStyle = lit ? '#ffffff' : 'rgba(8,63,64,.25)'; ctx.beginPath(); ctx.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 7, 0, Math.PI * 2); ctx.fill();
   }
-  [[1, '1×'], [2, '2×']].forEach(([m, l]) => {
-    const y = lerp(base, top, m / 2);
-    ctx.save(); ctx.setLineDash([10, 12]); ctx.strokeStyle = 'rgba(8,63,64,.2)'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); ctx.restore();
-    setFont(26, 800, 0); ctx.textAlign = 'right'; ctx.fillStyle = C.muted; ctx.fillText(l, x0 - 14, y + 9);
-  });
-  ctx.save(); ctx.lineWidth = 11; ctx.lineCap = 'round'; ctx.strokeStyle = C.teal; ctx.shadowColor = 'rgba(15,163,161,.4)'; ctx.shadowBlur = 18;
-  ctx.beginPath();
-  for (let i = 0; i <= 60 * p; i++) { const u = i / 60, x = lerp(x0, x1, u), y = lerp(base, top, (1 + u) / 2); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-  ctx.stroke(); ctx.restore();
-  const hx = lerp(x0, x1, p), hy = lerp(base, top, (1 + p) / 2);
-  ctx.fillStyle = C.teal; ctx.beginPath(); ctx.arc(hx, hy, 16, 0, Math.PI * 2); ctx.fill();
-  setFont(110, 800, -0.03); ctx.textAlign = 'left'; ctx.fillStyle = C.ink; ctx.fillText((1 + p).toFixed(2) + '×', x0 + 24, 318);
+  const pop = env(t, [12.3], 7);
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(1 + 0.18 * pop, 1 + 0.18 * pop);
+  setFont(170, 800, -0.04); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = done ? C.teal : C.ink; ctx.shadowColor = done ? 'rgba(15,163,161,.45)' : 'transparent'; ctx.shadowBlur = 30;
+  ctx.fillText((1 + p).toFixed(2) + '×', 0, -10);
+  ctx.shadowColor = 'transparent';
+  setFont(24, 700, 0.2); ctx.fillStyle = C.muted; ctx.fillText(`DAY ${Math.min(7, Math.floor(p * 7 + 1e-3))} / 7`, 0, 92);
+  ctx.restore();
+  if (done) {
+    rings(t, 12.3, cx, cy, { r0: r, r1: 110, lw: 16, life: 0.6, n: 2 });
+    for (let j = 0; j < 10; j++) { const k = t - 12.3, a = j / 10 * Math.PI * 2, d = easeOut3(k / 0.6) * 200; if (k < 0.6) coin(cx + Math.cos(a) * (r * 0.55 + d * 0.4), cy + Math.sin(a) * (r * 0.55 + d * 0.4), 26, t, { alpha: 1 - P(k, 0.4, 0.6), ph: j }); }
+  }
 }
-// 13-15  end card
+// 13-15  finale: centred, the pyramid in a beam of light
 function sEnd(t) {
   backdrop(t);
-  const k = t - 13.0, e = easeOutBack(clamp(k / 0.4));
-  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 13.0, 13.25));
-  pyramid(RX, 560, 760 * lerp(1.12, 1, e), { sheen: P(t, 13.4, 14.3) });
-  rings(t, 13.0, RX, 560 + 760 * 0.3, { r0: 140, r1: 400, lw: 10, life: 0.8, flat: 0.16 });
-  const ta = easeOutBack(P(t, 13.05, 13.35));
-  if (ta > 0) {
-    ctx.save(); ctx.globalAlpha = clamp(ta);
-    ctx.translate(HX, 470); ctx.scale(lerp(1.25, 1, ta), lerp(1.25, 1, ta)); ctx.translate(-HX, -470);
-    setFont(200, 800, -0.05); ctx.textAlign = 'left';
-    const w1 = ctx.measureText('elyzi').width;
-    ctx.fillStyle = C.ink; ctx.fillText('elyzi', HX - 8, 470);
-    ctx.fillStyle = C.teal2; ctx.fillText('.', HX - 8 + w1, 470);
+  const k = t - 13.0, e = easeOutBack(clamp(k / 0.45));
+  const still = Math.min(t, 14.6);
+  // light rays behind the pyramid
+  ctx.save(); ctx.translate(W / 2, 420); ctx.rotate(still * 0.08);
+  for (let i = 0; i < 18; i++) {
+    ctx.rotate(Math.PI / 9);
+    const g = ctx.createLinearGradient(0, 0, 0, -760); g.addColorStop(0, 'rgba(79,224,192,.16)'); g.addColorStop(1, 'rgba(79,224,192,0)');
+    ctx.fillStyle = g; ctx.globalAlpha = clamp(k / 0.4);
+    ctx.beginPath(); ctx.moveTo(-14, 0); ctx.lineTo(-70, -760); ctx.lineTo(70, -760); ctx.lineTo(14, 0); ctx.fill();
+  }
+  ctx.restore();
+  rings(t, 13.0, W / 2, 430, { r0: 160, r1: 900, lw: 16, life: 1.0, n: 2 });
+  pyramid(W / 2, lerp(700, 420, e), 600 * lerp(0.85, 1, e), { sheen: P(t, 13.4, 14.3) });
+  // one line, centred
+  const a1 = easeOutBack(P(t, 13.25, 13.55));
+  if (a1 > 0) {
+    ctx.save(); ctx.globalAlpha = clamp(a1 * 1.2);
+    ctx.translate(W / 2, 800); ctx.scale(lerp(1.35, 1, a1), lerp(1.35, 1, a1)); ctx.translate(-W / 2, -800);
+    setFont(96, 800, -0.04); ctx.textAlign = 'left';
+    const wA = textW('Hold ELYZI.', 96, 800, -0.04), wB = textW('Earn HYPE.', 96, 800, -0.04), gap = 34, x0 = W / 2 - (wA + gap + wB) / 2;
+    ctx.fillStyle = C.ink; ctx.fillText('Hold ELYZI.', x0, 800);
+    ctx.fillStyle = C.teal; ctx.fillText('Earn HYPE.', x0 + wA + gap, 800);
     ctx.restore();
   }
-  const a2 = P(t, 13.4, 13.6);
+  const a2 = easeOutBack(P(t, 13.7, 14.0));
   if (a2 > 0) {
-    ctx.save(); ctx.globalAlpha = a2; setFont(60, 800, -0.03); ctx.textAlign = 'left';
-    ctx.fillStyle = C.ink; ctx.fillText('Hold ELYZI.', HX, 580);
-    ctx.fillStyle = C.teal; ctx.fillText('Earn HYPE.', HX + textW('Hold ELYZI.', 60, 800, -0.03) + 24, 580);
+    ctx.save(); ctx.globalAlpha = clamp(a2);
+    const bw = 360, bh = 80, y = 860;
+    ctx.translate(W / 2, y + bh / 2); ctx.scale(lerp(0.8, 1, a2), lerp(0.8, 1, a2)); ctx.translate(-W / 2, -(y + bh / 2));
+    ctx.shadowColor = 'rgba(8,63,64,.3)'; ctx.shadowBlur = 24; ctx.shadowOffsetY = 8;
+    rrect(W / 2 - bw / 2, y, bw, bh, 40, C.ink);
+    ctx.shadowColor = 'transparent';
+    setFont(36, 800, 0); ctx.textAlign = 'center'; ctx.fillStyle = C.paper; ctx.fillText('elyzi.fun', W / 2, y + 53);
     ctx.restore();
   }
-  const a3 = easeOutBack(P(t, 13.6, 13.9));
-  if (a3 > 0) {
-    ctx.save(); ctx.globalAlpha = clamp(a3);
-    const bw = 340, bh = 84, y = 650;
-    rrect(HX, y, bw, bh, 12, C.ink);
-    setFont(34, 800, 0); ctx.textAlign = 'center'; ctx.fillStyle = C.paper; ctx.fillText('elyzi.fun  →', HX + bw / 2, y + 55);
-    ctx.restore();
-  }
-  ctx.save(); ctx.globalAlpha = P(t, 13.9, 14.2) * 0.85; setFont(18, 700, 0.12); ctx.textAlign = 'left'; ctx.fillStyle = C.muted;
-  ctx.fillText('BUILT ON ELYSIUM  ·  REWARDS AWAITING ACTIVATION', HX, 800); ctx.restore();
+  ctx.save(); ctx.globalAlpha = P(t, 14.0, 14.3) * 0.8; setFont(17, 700, 0.14); ctx.textAlign = 'center'; ctx.fillStyle = C.muted;
+  ctx.fillText('BUILT ON ELYSIUM  ·  PAID IN HYPE  ·  REWARDS AWAITING ACTIVATION', W / 2, 1010); ctx.restore();
 }
 // ------------------------------------------------------------------ frame
-const SLAMS = HEADS.flatMap(h => h.lines.map(l => +(h.t0 + l[2]).toFixed(2))).concat([0.25, 1.0, 2.0, 13.05]);
-const IMPACTS = [2.0, 4.0, 13.0];
+const SLAMS = HEADS.flatMap(h => h.lines.map(l => +(h.t0 + l[2]).toFixed(2))).concat([0.25, 1.0, 2.0, 13.25]);
+const IMPACTS = [2.0, 4.0, 12.3, 13.0];
 function render(t) {
   t = clamp(t, 0, DUR - 1e-4);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -456,8 +470,8 @@ function buildAudio(ac, out, t0) {
   const padLp = ac.createBiquadFilter(); padLp.type = 'lowpass'; padLp.frequency.setValueAtTime(700, at(0)); padLp.frequency.linearRampToValueAtTime(2400, at(12.5)); padLp.frequency.linearRampToValueAtTime(1400, at(15));
   padBus.connect(padLp); padLp.connect(master);
   for (let i = 0; i < 8; i++) {
-    const chord = prog[i % 4], s = i * 2, e = Math.min(15, s + 2.1);
-    if (s >= 15) break;
+    const chord = prog[i % 4], s = i * 2, e = Math.min(13.0, s + 2.1);
+    if (s >= 13) break;
     chord.forEach((n, j) => {
       for (const det of [-6, 6]) {
         const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = midi(n) * Math.pow(2, det / 1200);
@@ -512,6 +526,42 @@ function buildAudio(ac, out, t0) {
     const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v, at(s + d * 0.9)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + d));
     n.connect(bp); bp.connect(g); g.connect(master); n.start(at(s));
   };
+  const tick = (s, v = 0.08, f = 2200) => {
+    const o = ac.createOscillator(), g = ac.createGain(); o.type = 'square'; o.frequency.value = f;
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = 4;
+    g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.03));
+    o.connect(bp); bp.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 0.04));
+  };
+  const riser = (s, d) => {
+    const n = ac.createBufferSource(); n.buffer = noise(d);
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 2; bp.frequency.setValueAtTime(400, at(s)); bp.frequency.exponentialRampToValueAtTime(9000, at(s + d));
+    const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(0.4, at(s + d * 0.95)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + d));
+    n.connect(bp); bp.connect(g); g.connect(master); n.start(at(s));
+    const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(110, at(s)); o.frequency.exponentialRampToValueAtTime(880, at(s + d));
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1800;
+    const og = ac.createGain(); og.gain.setValueAtTime(0.0001, at(s)); og.gain.exponentialRampToValueAtTime(0.08, at(s + d * 0.95)); og.gain.exponentialRampToValueAtTime(0.0001, at(s + d));
+    o.connect(lp); lp.connect(og); og.connect(master); o.start(at(s)); o.stop(at(s + d));
+  };
+  const boom = (s) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(95, at(s)); o.frequency.exponentialRampToValueAtTime(32, at(s + 1.0));
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(1.0, at(s + 0.01)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 2.0));
+    o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 2.1));
+    const n = ac.createBufferSource(); n.buffer = noise(1.2);
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3000, at(s)); lp.frequency.exponentialRampToValueAtTime(200, at(s + 1.1));
+    const ng = ac.createGain(); ng.gain.setValueAtTime(0.35, at(s)); ng.gain.exponentialRampToValueAtTime(0.0001, at(s + 1.2));
+    n.connect(lp); lp.connect(ng); ng.connect(master); n.start(at(s));
+  };
+  const finalChord = (s) => { // a wide, bright F major add9 that rings out under the end card
+    [41, 53, 60, 65, 69, 72, 79].forEach((n, j) => {
+      for (const det of [-7, 7]) {
+        const o = ac.createOscillator(); o.type = j < 2 ? 'sine' : 'sawtooth'; o.frequency.value = midi(n) * Math.pow(2, det / 1200);
+        const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3200, at(s)); lp.frequency.exponentialRampToValueAtTime(900, at(s + 2));
+        const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(j < 2 ? 0.22 : 0.05, at(s + 0.02)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 2.0));
+        o.connect(lp); lp.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 2.05));
+      }
+    });
+  };
   const thump = (s, v = 0.8) => { // soft landing
     const o = ac.createOscillator(), g = ac.createGain();
     o.frequency.setValueAtTime(80, at(s)); o.frequency.exponentialRampToValueAtTime(34, at(s + 0.6));
@@ -523,14 +573,17 @@ function buildAudio(ac, out, t0) {
   whoosh(1.4, 0.6, 0.35);                                 // into the reveal
   thump(2.0, 0.9); chime(2.02, midi(84), 0.22); chime(2.05, midi(91), 0.14);   // elyzi.
   whoosh(3.5, 0.5, 0.2); thump(4.0, 0.8);                 // the pyramid lands
-  for (let b = 4.0; b < 13.0; b += 0.5) { if (!SLAMS.includes(b)) kick(b, 0.55); hat(b + 0.25); }   // groove under the explainer
-  for (let b = 4.0; b < 13.0; b += 1.0) clap(b + 0.5, 0.22);
+  for (let b = 4.0; b < 12.25; b += 0.5) { if (!SLAMS.includes(b)) kick(b, 0.55); hat(b + 0.25); }   // groove under the explainer, drops out before 2.00x
+  for (let b = 4.0; b < 12.0; b += 1.0) clap(b + 0.5, 0.22);
   for (let i = 0; i < 8; i++) clink(4.5 + i * 0.16 + 0.42, 0.1);                            // HYPE coins rain onto the pyramid
   [6.7, 7.3, 7.9, 8.5].forEach((s, i) => chime(s, midi(84 + [0, 2, 4, 5][i]), 0.18));       // each 15-minute round
-  whoosh(10.5, 0.5, 0.25);
-  whoosh(12.4, 0.6, 0.3);
-  thump(13.0, 0.9); chime(13.05, midi(77), 0.25); chime(13.08, midi(84), 0.2);              // end card
-  chime(13.6, midi(81), 0.14);
+  NODES.forEach((n, i) => chime(n.hit, midi([84, 86, 88, 91, 93][i % 5]), 0.09));          // a note for every holder paid
+  for (let i = 0; i < 24; i++) tick(11.1 + i * 0.05, 0.06 + i * 0.004, 1800 + i * 60);       // the multiplier racing up
+  thump(12.3, 0.9); chime(12.3, midi(91), 0.25); chime(12.33, midi(96), 0.16);               // 2.00x
+  riser(12.35, 0.65);
+  boom(13.0); chime(13.0, midi(77), 0.28); chime(13.03, midi(84), 0.22); chime(13.06, midi(89), 0.16);   // finale
+  chime(13.7, midi(96), 0.12);
+  finalChord(13.0);
 }
 async function renderAudioWav() {
   const oac = new OfflineAudioContext(2, 48000 * DUR, 48000);
