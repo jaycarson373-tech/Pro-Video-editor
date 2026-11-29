@@ -163,50 +163,43 @@ function wallet(x, y, s, lit, label) { // a holder wallet chip
   ctx.restore();
 }
 
-// ------------------------------------------------------------------ headlines (16:9: left column, sentence case, like the site's hero)
+// ------------------------------------------------------------------ headlines (left column, sentence case; each line can land on its own beat)
 const HEADS = [
-  { t0: 0.25, out: 2.45, lines: [['Hold ELYZI.', C.ink], ['Earn HYPE.', C.teal]], sub: 'Project fees go to holders.' },
-  { t0: 2.5, out: 4.45, lines: [['All project fees', C.ink], ['go to holders.', C.teal]], sub: 'Paid out in HYPE on Elysium.' },
-  { t0: 4.5, out: 7.45, lines: [['Half pays out now.', C.ink], ['Half is saved', C.teal], ['for later.', C.teal]], sub: 'Each payout also draws on the reserve.' },
-  { t0: 7.5, out: 9.95, lines: [['HYPE to holders', C.ink], ['every 15 minutes.', C.teal]], sub: 'No staking required.' },
-  { t0: 10.0, out: 12.45, lines: [['Hold longer.', C.ink], ['Weigh up to 2×.', C.teal]], sub: ['Hold 100,000+ ELYZI. Each batch', 'gains weight over seven days.'] },
+  { t0: 4.0, out: 5.95, lines: [['Hold ELYZI.', C.ink, 0], ['Earn HYPE.', C.teal, 0.5]] },
+  { t0: 6.0, out: 8.45, lines: [['Every', C.ink, 0], ['15 minutes.', C.teal, 0.5]] },
+  { t0: 8.5, out: 10.95, lines: [['Run by an', C.ink, 0], ['algorithm.', C.teal, 0.5]] },
+  { t0: 11.0, out: 12.95, lines: [['Hold longer.', C.ink, 0], ['Up to 2×.', C.teal, 0.5]] },
 ];
 const HX = 150, HMAXW = 680;
+function slamLine(s, x, y, size, col, k, alpha) {
+  const sc = tt => lerp(1.4, 1.0, easeOutBack(tt / 0.28));
+  const draw = (scale, a) => {
+    ctx.save(); ctx.translate(x, y - size * 0.35); ctx.scale(scale, scale); ctx.translate(-x, -(y - size * 0.35));
+    setFont(size, 800, -0.045); ctx.textAlign = 'left'; ctx.globalAlpha = a;
+    ctx.shadowColor = col === C.teal ? 'rgba(15,163,161,.25)' : 'rgba(8,63,64,.12)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 5;
+    ctx.fillStyle = col; ctx.fillText(s, x - size * 0.04, y);
+    ctx.restore();
+  };
+  if (k < 0.12) for (let f = 5; f >= 1; f--) draw(sc(Math.max(0, k - f / 60)), alpha * 0.1 * (6 - f) / 5);
+  draw(sc(k) * (1 + 0.008 * k), alpha);
+}
 function headline(t) {
   const h = HEADS.find(h => t >= h.t0 && t < h.out);
   if (!h) return;
-  const k = t - h.t0, outK = P(t, h.out - 0.08, h.out);
-  const base = Math.min(116, ...h.lines.map(([s]) => HMAXW / textW(s, 100, 800, -0.045) * 100));
-  const blockH = h.lines.length * base * 1.02;
-  const y0 = H / 2 - blockH / 2 - 30;
-  const drawBlock = (scale, alpha) => {
-    ctx.save();
-    ctx.translate(HX, y0 + blockH / 2); ctx.scale(scale, scale); ctx.translate(-HX, -(y0 + blockH / 2));
-    let yy = y0;
-    // eyebrow like the site: a small teal triangle + ELYZI (3,3)
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = C.teal; ctx.beginPath(); ctx.moveTo(HX + 2, yy - 34); ctx.lineTo(HX + 22, yy - 34); ctx.lineTo(HX + 12, yy - 52); ctx.closePath(); ctx.fill();
-    setFont(22, 800, 0.2); ctx.textAlign = 'left'; ctx.fillStyle = C.ink; ctx.fillText('ELYZI (3,3)', HX + 38, yy - 34);
-    for (const [s, col] of h.lines) {
-      setFont(base, 800, -0.045);
-      yy += base * 0.98;
-      ctx.shadowColor = col === C.teal ? 'rgba(15,163,161,.25)' : 'rgba(8,63,64,.12)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 5;
-      ctx.fillStyle = col; ctx.fillText(s, HX - base * 0.04, yy);
-      yy += base * 0.06;
-    }
-    ctx.shadowColor = 'transparent';
-    setFont(30, 500, 0); ctx.fillStyle = C.muted; ctx.globalAlpha = alpha * clamp((k - 0.2) / 0.2);
-    [].concat(h.sub).forEach((l, i) => ctx.fillText(l, HX, yy + 70 + i * 42));
-    ctx.restore();
-  };
-  const sc = tt => lerp(1.4, 1.0, easeOutBack(tt / 0.28));
-  if (k < 0.12) for (let f = 5; f >= 1; f--) drawBlock(sc(Math.max(0, k - f / 60)), 0.1 * (6 - f) / 5);
-  drawBlock(sc(k) * (1 + 0.008 * k) * lerp(1, 1.05, outK), 1 - outK);
+  const outK = P(t, h.out - 0.08, h.out);
+  const base = Math.min(150, ...h.lines.map(([s]) => HMAXW / textW(s, 100, 800, -0.045) * 100));
+  const blockH = h.lines.length * base * 1.04;
+  let y = H / 2 - blockH / 2 + base * 0.8;
+  for (const [s, col, d] of h.lines) {
+    const k = t - (h.t0 + d);
+    if (k >= 0) slamLine(s, HX, y, base, col, k, 1 - outK);
+    y += base * 1.04;
+  }
 }
 
-// ------------------------------------------------------------------ scenes (visuals live in the right half, like the site's figure plate)
+// ------------------------------------------------------------------ scenes
 const RX = 1400, RY = 540;
-function figPlate(t, left, right, a = 1) { // the site's "FIG. 01 · THE ELYZI PYRAMID" plate
+function figPlate(t, left, right, a = 1) {
   ctx.save(); ctx.globalAlpha = a;
   ctx.shadowColor = 'rgba(8,63,64,.06)'; ctx.shadowBlur = 40;
   rrect(RX - 440, 90, 880, 900, 28, 'rgba(255,255,255,.55)', 'rgba(219,229,223,.9)', 2);
@@ -216,91 +209,79 @@ function figPlate(t, left, right, a = 1) { // the site's "FIG. 01 · THE ELYZI P
   ctx.textAlign = 'right'; ctx.fillText(right, RX + 410, 132);
   ctx.restore();
 }
-function plateFoot(t, left, right, a = 1) {
-  ctx.save(); ctx.globalAlpha = a * 0.85; setFont(20, 700, 0.2); ctx.fillStyle = C.muted;
-  ctx.textAlign = 'left'; ctx.fillText(left, RX - 410, 958);
-  ctx.textAlign = 'right'; ctx.fillText(right, RX + 410, 958);
+// 0-2  A Ponzi on Elysium. (dark, a glowing wireframe pyramid builds tier by tier)
+function wirePyramid(cx, cy, size, t, p) {
+  const tiers = 4, top = cy - size * 0.5, base = cy + size * 0.42, half = size * 0.55;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  for (let i = 0; i < tiers; i++) {
+    const a = clamp((p - i * 0.2) / 0.35); if (a <= 0) continue;
+    const y0 = lerp(base, top, (i + 1) / tiers), y1 = lerp(base, top, i / tiers);
+    const w0 = half * (1 - (i + 1) / tiers), w1 = half * (1 - i / tiers);
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = 'rgba(79,224,192,.9)'; ctx.lineWidth = 3; ctx.shadowColor = 'rgba(79,224,192,.9)'; ctx.shadowBlur = 24;
+    ctx.beginPath();
+    if (i === tiers - 1) { ctx.moveTo(cx - w1, y1); ctx.lineTo(cx, y0); ctx.lineTo(cx + w1, y1); }
+    else { ctx.moveTo(cx - w1, y1); ctx.lineTo(cx - w0, y0); ctx.lineTo(cx + w0, y0); ctx.lineTo(cx + w1, y1); }
+    ctx.closePath(); ctx.stroke();
+    ctx.globalAlpha = a * 0.08; ctx.fillStyle = '#4fe0c0'; ctx.fill();
+  }
   ctx.restore();
 }
-function sHook(t) {
+function sPonzi(t) {
+  ctx.fillStyle = '#041f20'; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createRadialGradient(W / 2, H * 0.72, 0, W / 2, H * 0.72, W * 0.6);
+  g.addColorStop(0, 'rgba(15,163,161,.32)'); g.addColorStop(1, 'rgba(4,31,32,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  wirePyramid(W / 2, 805, 470, t, P(t, 0.1, 1.6));
+  const size = 168;
+  if (t >= 0.25) slamCentered('A Ponzi', W / 2, 330, size, '#fafbf7', t - 0.25);
+  if (t >= 1.0) slamCentered('on Elysium.', W / 2, 330 + size * 1.05, size, '#4fe0c0', t - 1.0);
+}
+function slamCentered(s, x, y, size, col, k) {
+  const sc = tt => lerp(1.4, 1.0, easeOutBack(tt / 0.28));
+  const draw = (scale, a) => {
+    ctx.save(); ctx.translate(x, y - size * 0.35); ctx.scale(scale, scale); ctx.translate(-x, -(y - size * 0.35));
+    setFont(size, 800, -0.045); ctx.textAlign = 'center'; ctx.globalAlpha = a;
+    ctx.shadowColor = 'rgba(79,224,192,.35)'; ctx.shadowBlur = 30;
+    ctx.fillStyle = col; ctx.fillText(s, x, y);
+    ctx.restore();
+  };
+  if (k < 0.12) for (let f = 5; f >= 1; f--) draw(sc(Math.max(0, k - f / 60)), 0.1 * (6 - f) / 5);
+  draw(sc(k) * (1 + 0.01 * k), 1);
+}
+// 2-3.5  elyzi. (hard cut to paper)
+function sReveal(t) {
   backdrop(t);
-  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 0, 0.3));
-  const land = 0.55, e = easeOutBack(P(t, 0.0, land));
-  pyramid(RX, lerp(1300, 560, e), 760, { s: lerp(0.9, 1, e), sheen: P(t, 1.0, 1.9) });
-  if (t >= land) rings(t, land, RX, 560 + 760 * 0.3, { r0: 110, r1: 420, lw: 10, life: 0.8, flat: 0.16 });
-  for (let i = 0; i < 7; i++) {
-    const t0 = 1.0 + i * 0.18, k = t - t0; if (k < 0 || k > 0.5) continue;
+  const k = t - 2.0;
+  const s = lerp(1.5, 1, easeOutBack(clamp(k / 0.32))) * (1 + 0.012 * k);
+  rings(t, 2.0, W / 2, H / 2, { r0: 200, r1: 900, lw: 14, life: 1.0, n: 2, flat: 1 });
+  ctx.save();
+  ctx.translate(W / 2, H / 2); ctx.scale(s, s);
+  setFont(330, 800, -0.05); ctx.textBaseline = 'middle';
+  const w1 = ctx.measureText('elyzi').width, w2 = ctx.measureText('.').width;
+  ctx.fillStyle = C.ink; ctx.textAlign = 'left'; ctx.fillText('elyzi', -(w1 + w2) / 2, -10);
+  ctx.fillStyle = C.teal2; ctx.fillText('.', -(w1 + w2) / 2 + w1, -10);
+  ctx.restore();
+}
+// 3.5-6  the pyramid lands; Hold ELYZI. Earn HYPE.
+function sPyramid(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 3.5, 3.8));
+  const land = 4.0, e = easeOutBack(P(t, 3.5, land));
+  pyramid(RX, lerp(1300, 560, e), 780, { s: lerp(0.9, 1, e), sheen: P(t, 4.6, 5.5) });
+  if (t >= land) rings(t, land, RX, 560 + 780 * 0.3, { r0: 110, r1: 420, lw: 10, life: 0.8, flat: 0.16 });
+  for (let i = 0; i < 8; i++) {
+    const t0 = 4.5 + i * 0.16, k = t - t0; if (k < 0 || k > 0.5) continue;
     const p = easeIn2(k / 0.5), x = RX - 360 + hash(i * 3) * 720;
     coin(lerp(x, RX, p * 0.7), lerp(60, 520, p), 34, t, { vy: 2000 * p, ph: i, alpha: 1 - P(k, 0.42, 0.5) });
   }
-  plateFoot(t, 'BUILT ON ELYSIUM', 'PAID IN HYPE', P(t, 0.8, 1.2));
 }
-function sFees(t) {
-  backdrop(t);
-  figPlate(t, 'FIG. 02', 'FEE ROUTING');
-  const pc = [RX, 400], ps = 480;
-  pyramid(pc[0], pc[1], ps, { s: 1 + 0.02 * env(t, [2.5], 8) });
-  const WALLETS = [[RX - 330, 800], [RX - 110, 840], [RX + 110, 840], [RX + 330, 800]];
-  WALLETS.forEach(([x, y], i) => {
-    const arrive = 3.0 + i * 0.22, k = t - (arrive - 0.45);
-    if (k >= 0 && k < 0.45) {
-      const p = easeInOut(k / 0.45), sx = pc[0], sy = pc[1] + 40;
-      const x2 = lerp(sx, x, p), y2 = lerp(sy, y - 40, p) - Math.sin(Math.PI * p) * 160;
-      for (let s = 4; s >= 1; s--) soft(x2 - (x - sx) * s * 0.012, y2 + s * 8, 24, 'rgba(79,224,192,.6)', 0.5 - s * 0.1);
-      coin(x2, y2, 30, t, { ph: i });
-    }
-    const lit = t >= arrive ? Math.exp(-(t - arrive) * 1.2) * 0.6 + 0.4 : 0;
-    const s = 1 + 0.12 * env(t, [arrive], 9);
-    wallet(x, y, 0.95 * s * lerp(0.6, 1, easeOutBack(P(t, 2.6 + i * 0.06, 2.9 + i * 0.06))), lit, ['0x7a…', '0x3f…', '0xc1…', '0x9e…'][i]);
-    if (t >= arrive) rings(t, arrive, x, y, { r0: 50, r1: 140, lw: 8, life: 0.5, n: 1 });
-  });
-}
-function vessel(x, y, w, h, fill, title, sub, col, t, pulse) {
-  ctx.save();
-  const s = 1 + 0.06 * pulse;
-  ctx.translate(x, y); ctx.scale(s, s);
-  ctx.shadowColor = 'rgba(8,63,64,.14)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 12;
-  rrect(-w / 2, -h, w, h, 26, '#ffffff', C.line, 2);
-  ctx.shadowColor = 'transparent';
-  ctx.save(); ctx.beginPath(); ctx.roundRect(-w / 2, -h, w, h, 26); ctx.clip();
-  const lev = -h * fill;
-  const g = ctx.createLinearGradient(0, lev, 0, 0); g.addColorStop(0, col); g.addColorStop(1, C.teal);
-  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(-w / 2, 0);
-  for (let xx = -w / 2; xx <= w / 2; xx += 8) ctx.lineTo(xx, lev + Math.sin(xx * 0.05 + t * 5) * 7);
-  ctx.lineTo(w / 2, 0); ctx.closePath(); ctx.fill();
-  ctx.restore();
-  setFont(96, 800, -0.03); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('50%', 0, 100);
-  setFont(28, 800, 0.02); ctx.fillStyle = C.teal; ctx.fillText(title, 0, 146);
-  setFont(24, 600, 0); ctx.fillStyle = C.muted; ctx.fillText(sub, 0, 182);
-  ctx.restore();
-}
-function sSplit(t) {
-  backdrop(t);
-  figPlate(t, 'FIG. 03', 'PAYOUT / RESERVE');
-  const src = [RX, 210];
-  coin(src[0], src[1], 50, t, { spin: 3, alpha: easeOutBack(P(t, 4.5, 4.8)) });
-  const L = [RX - 210, 720], R = [RX + 210, 720], VH = 340;
-  for (const [tx, ty, side] of [[L[0], L[1] - VH + 20, 0], [R[0], R[1] - VH + 20, 1]]) {
-    if (t < 4.6) continue;
-    for (let j = 0; j < 14; j++) {
-      const p = ((t - 4.6) * 1.4 + j / 14 + hash(j + side * 30)) % 1;
-      const x = lerp(src[0], tx, easeInOut(p)), y = lerp(src[1] + 46, ty, easeIn2(p)) - Math.sin(Math.PI * p) * 40;
-      soft(x, y, 20, side ? 'rgba(15,163,161,.85)' : 'rgba(79,224,192,.9)', Math.sin(Math.PI * p));
-    }
-  }
-  const fillL = 0.08 + 0.55 * easeOut3(P(t, 4.8, 7.2)), fillR = 0.08 + 0.7 * easeOut3(P(t, 4.8, 7.2));
-  const payouts = [5.5, 6.0, 6.5, 7.0];
-  vessel(L[0], L[1], 300, VH, fillL * (1 - 0.25 * env(t, payouts, 6)), 'NEXT HYPE PAYOUT', 'paid to holders', C.hype, t, env(t, [4.9], 8) + 0.5 * env(t, payouts, 10));
-  vessel(R[0], R[1], 300, VH, fillR, 'HOLDER RESERVE', 'for later payouts', C.teal2, t, env(t, [5.1], 8));
-  payouts.forEach((p0, i) => {
-    const k = t - p0; if (k < 0 || k > 0.6) return;
-    coin(L[0] - 170 - 120 * easeOut3(k / 0.6), L[1] - VH + 40 - 80 * Math.sin(Math.PI * k / 0.6), 26, t, { alpha: 1 - P(k, 0.4, 0.6), ph: i });
-  });
-}
+// 6-8.5  every 15 minutes
 function sClock(t) {
   backdrop(t);
-  figPlate(t, 'FIG. 04', 'PAYOUT ROUNDS');
-  const cx = RX, cy = 520, r = 250;
+  figPlate(t, 'FIG. 02', 'PAYOUT ROUNDS');
+  const cx = RX, cy = 540, r = 270;
   ctx.save(); ctx.shadowColor = 'rgba(8,63,64,.15)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 14;
   ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(cx, cy, r + 36, 0, Math.PI * 2); ctx.fill(); ctx.restore();
   for (let i = 0; i < 60; i++) {
@@ -308,31 +289,66 @@ function sClock(t) {
     ctx.strokeStyle = big ? C.ink : 'rgba(8,63,64,.25)'; ctx.lineWidth = big ? 6 : 2;
     ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * (r - (big ? 30 : 14)), cy + Math.sin(a) * (r - (big ? 30 : 14))); ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); ctx.stroke();
   }
-  const ROUND = 0.6, tt = Math.max(0, t - 7.6), u = (tt % ROUND) / ROUND, a0 = -Math.PI / 2;
-  ctx.save(); ctx.strokeStyle = C.teal; ctx.lineWidth = 30; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.arc(cx, cy, r - 62, a0, a0 + Math.max(0.001, easeInOut(u)) * Math.PI * 2); ctx.stroke(); ctx.restore();
-  setFont(104, 800, -0.03); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('15', cx, cy + 18);
-  setFont(26, 700, 0.2); ctx.fillStyle = C.muted; ctx.fillText('MINUTES', cx, cy + 66);
+  const ROUND = 0.6, tt = Math.max(0, t - 6.1), u = (tt % ROUND) / ROUND, a0 = -Math.PI / 2;
+  ctx.save(); ctx.strokeStyle = C.teal; ctx.lineWidth = 32; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy, r - 64, a0, a0 + Math.max(0.001, easeInOut(u)) * Math.PI * 2); ctx.stroke(); ctx.restore();
+  setFont(112, 800, -0.03); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('15', cx, cy + 18);
+  setFont(26, 700, 0.2); ctx.fillStyle = C.muted; ctx.fillText('MIN', cx, cy + 66);
   for (let i = 0; i < 4; i++) {
-    const tc = 7.6 + (i + 1) * ROUND, k = t - tc; if (k < 0) continue;
+    const tc = 6.1 + (i + 1) * ROUND, k = t - tc; if (k < 0) continue;
     if (k < 0.7) for (let j = 0; j < 6; j++) {
       const a = j / 6 * Math.PI * 2 + i, d = easeOut3(k / 0.7) * 260;
       coin(cx + Math.cos(a) * (r + d * 0.5), cy + Math.sin(a) * (r + d * 0.5) * 0.8, 24, t, { alpha: 1 - P(k, 0.5, 0.7), ph: j });
     }
     rings(t, tc, cx, cy, { r0: r + 36, r1: 160, lw: 10, life: 0.6, n: 1 });
   }
-  const done = Math.min(4, Math.max(0, Math.floor((t - 7.6) / ROUND)));
-  ctx.save(); ctx.globalAlpha = P(t, 7.7, 7.9); setFont(26, 700, 0.14); ctx.textAlign = 'center'; ctx.fillStyle = C.teal;
-  ctx.fillText(`PAYOUT ROUND ${String(done + 1).padStart(2, '0')}`, cx, cy + r + 110); ctx.restore();
-  plateFoot(t, 'EVERY 15 MINUTES', 'PAID IN HYPE', P(t, 8.4, 8.8));
 }
+// 8.5-11  run by an algorithm: fees flow through a router and split by each holder's weight
+function sAlgo(t) {
+  backdrop(t);
+  figPlate(t, 'FIG. 03', 'DISTRIBUTION');
+  const node = [RX, 300];
+  // router node with a rotating ring of ticks
+  ctx.save(); ctx.translate(node[0], node[1]);
+  ctx.shadowColor = 'rgba(8,63,64,.15)'; ctx.shadowBlur = 30; ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(0, 0, 78, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+  ctx.rotate(t * 1.6);
+  for (let i = 0; i < 24; i++) { ctx.rotate(Math.PI / 12); ctx.fillStyle = i % 3 ? 'rgba(8,126,127,.35)' : C.teal; ctx.fillRect(58, -2, 14, 4); }
+  ctx.restore();
+  setFont(30, 800, 0.04); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText('ƒ(x)', node[0], node[1] + 11);
+  // holders with different weights (illustrative): bars grow as HYPE flows in
+  const WTS = [1.0, 1.35, 2.0, 1.15, 1.7];
+  const n = WTS.length, bw = 110, gap = 40, x0 = RX - ((n - 1) * (bw + gap)) / 2, baseY = 880, maxH = 380;
+  const grow = easeOut3(P(t, 8.7, 10.6));
+  WTS.forEach((w, i) => {
+    const x = x0 + i * (bw + gap);
+    // particles: more stream to heavier weights
+    const streams = Math.round(3 + w * 4);
+    for (let j = 0; j < streams; j++) {
+      const p = ((t - 8.6) * 1.3 + j / streams + hash(i * 7 + j)) % 1;
+      if (t < 8.6) continue;
+      const px = lerp(node[0], x, easeInOut(p)), py = lerp(node[1] + 70, baseY - maxH * (w / 2) * grow - 10, easeIn2(p));
+      soft(px, py, 16, 'rgba(79,224,192,.9)', Math.sin(Math.PI * p));
+    }
+    const h = maxH * (w / 2) * grow;
+    ctx.save();
+    ctx.shadowColor = 'rgba(8,63,64,.12)'; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
+    rrect(x - bw / 2, baseY - maxH, bw, maxH, 18, '#ffffff', C.line, 2);
+    ctx.shadowColor = 'transparent';
+    const g = ctx.createLinearGradient(0, baseY - h, 0, baseY); g.addColorStop(0, C.hype); g.addColorStop(1, C.teal);
+    if (h > 4) rrect(x - bw / 2 + 6, baseY - h, bw - 12, h - 6, 14, g);
+    ctx.restore();
+    setFont(30, 800, 0); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText(w.toFixed(2) + '×', x, baseY + 48);
+  });
+}
+// 11-13  hold longer, up to 2x
 function sWeight(t) {
   backdrop(t);
-  figPlate(t, 'FIG. 05', 'REWARD WEIGHT');
+  figPlate(t, 'FIG. 04', 'REWARD WEIGHT');
   const x0 = RX - 360, x1 = RX + 380, base = 840, top = 400;
   ctx.strokeStyle = C.line; ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(x0, top - 30); ctx.lineTo(x0, base); ctx.lineTo(x1 + 20, base); ctx.stroke();
-  const p = easeInOut(P(t, 10.1, 11.6));
+  const p = easeInOut(P(t, 11.1, 12.5));
   for (let d = 0; d <= 7; d++) {
     const x = lerp(x0, x1, d / 7);
     ctx.fillStyle = C.muted; setFont(22, 700, 0); ctx.textAlign = 'center'; ctx.fillText(d === 0 ? 'DAY 0' : d === 7 ? 'DAY 7' : String(d), x, base + 44);
@@ -349,48 +365,46 @@ function sWeight(t) {
   ctx.stroke(); ctx.restore();
   const hx = lerp(x0, x1, p), hy = lerp(base, top, (1 + p) / 2);
   ctx.fillStyle = C.teal; ctx.beginPath(); ctx.arc(hx, hy, 16, 0, Math.PI * 2); ctx.fill();
-  setFont(22, 700, 0.14); ctx.textAlign = 'left'; ctx.fillStyle = C.muted; ctx.fillText('YOUR REWARD WEIGHT', x0 + 30, 200);
-  setFont(110, 800, -0.03); ctx.fillStyle = C.ink; ctx.fillText((1 + p).toFixed(2) + '×', x0 + 24, 318);
+  setFont(110, 800, -0.03); ctx.textAlign = 'left'; ctx.fillStyle = C.ink; ctx.fillText((1 + p).toFixed(2) + '×', x0 + 24, 318);
 }
+// 13-15  end card
 function sEnd(t) {
   backdrop(t);
-  const k = t - 12.5, e = easeOutBack(clamp(k / 0.4));
-  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 12.5, 12.8));
-  pyramid(RX, 560, 760 * lerp(1.12, 1, e), { sheen: P(t, 13.0, 13.9) });
-  rings(t, 12.5, RX, 560 + 760 * 0.3, { r0: 140, r1: 400, lw: 10, life: 0.8, flat: 0.16 });
-  plateFoot(t, 'BUILT ON ELYSIUM', 'PAID IN HYPE', P(t, 12.8, 13.1));
-  // left column, like the site's hero
-  const ta = easeOutBack(P(t, 12.6, 12.9));
+  const k = t - 13.0, e = easeOutBack(clamp(k / 0.4));
+  figPlate(t, 'FIG. 01', 'THE ELYZI PYRAMID', P(t, 13.0, 13.25));
+  pyramid(RX, 560, 760 * lerp(1.12, 1, e), { sheen: P(t, 13.4, 14.3) });
+  rings(t, 13.0, RX, 560 + 760 * 0.3, { r0: 140, r1: 400, lw: 10, life: 0.8, flat: 0.16 });
+  const ta = easeOutBack(P(t, 13.05, 13.35));
   if (ta > 0) {
     ctx.save(); ctx.globalAlpha = clamp(ta);
     ctx.translate(HX, 470); ctx.scale(lerp(1.25, 1, ta), lerp(1.25, 1, ta)); ctx.translate(-HX, -470);
-    setFont(190, 800, -0.05); ctx.textAlign = 'left';
+    setFont(200, 800, -0.05); ctx.textAlign = 'left';
     const w1 = ctx.measureText('elyzi').width;
     ctx.fillStyle = C.ink; ctx.fillText('elyzi', HX - 8, 470);
     ctx.fillStyle = C.teal2; ctx.fillText('.', HX - 8 + w1, 470);
     ctx.restore();
   }
-  const a2 = P(t, 12.95, 13.15);
+  const a2 = P(t, 13.4, 13.6);
   if (a2 > 0) {
     ctx.save(); ctx.globalAlpha = a2; setFont(60, 800, -0.03); ctx.textAlign = 'left';
-    ctx.fillStyle = C.ink; ctx.fillText('Hold ELYZI.', HX, 575);
-    ctx.fillStyle = C.teal; ctx.fillText('Earn HYPE.', HX + textW('Hold ELYZI.', 60, 800, -0.03) + 24, 575);
+    ctx.fillStyle = C.ink; ctx.fillText('Hold ELYZI.', HX, 580);
+    ctx.fillStyle = C.teal; ctx.fillText('Earn HYPE.', HX + textW('Hold ELYZI.', 60, 800, -0.03) + 24, 580);
     ctx.restore();
   }
-  const a3 = easeOutBack(P(t, 13.2, 13.5));
+  const a3 = easeOutBack(P(t, 13.6, 13.9));
   if (a3 > 0) {
     ctx.save(); ctx.globalAlpha = clamp(a3);
-    const bw = 340, bh = 84, y = 640;
+    const bw = 340, bh = 84, y = 650;
     rrect(HX, y, bw, bh, 12, C.ink);
     setFont(34, 800, 0); ctx.textAlign = 'center'; ctx.fillStyle = C.paper; ctx.fillText('elyzi.fun  →', HX + bw / 2, y + 55);
     ctx.restore();
   }
-  ctx.save(); ctx.globalAlpha = P(t, 13.5, 13.8) * 0.9; setFont(20, 700, 0.12); ctx.textAlign = 'left'; ctx.fillStyle = C.muted;
-  ctx.fillText('ELYSIUM  ·  REWARDS AWAITING ACTIVATION', HX, 790); ctx.restore();
+  ctx.save(); ctx.globalAlpha = P(t, 13.9, 14.2) * 0.85; setFont(18, 700, 0.12); ctx.textAlign = 'left'; ctx.fillStyle = C.muted;
+  ctx.fillText('BUILT ON ELYSIUM  ·  REWARDS AWAITING ACTIVATION', HX, 800); ctx.restore();
 }
 // ------------------------------------------------------------------ frame
-const SLAMS = HEADS.map(h => h.t0).concat([12.6]);
-const IMPACTS = [0.55, 12.5];
+const SLAMS = HEADS.flatMap(h => h.lines.map(l => +(h.t0 + l[2]).toFixed(2))).concat([0.25, 1.0, 2.0, 13.05]);
+const IMPACTS = [2.0, 4.0, 13.0];
 function render(t) {
   t = clamp(t, 0, DUR - 1e-4);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -404,16 +418,17 @@ function render(t) {
   ctx.translate(W / 2 + (hold ? 0 : Math.sin(ss * 0.5) * 8 + (hash(t * 133) - .5) * 2 * shake), H / 2 + (hold ? 0 : Math.cos(ss * 0.4) * 6 + (hash(t * 171) - .5) * 2 * shake));
   ctx.scale(hold ? 1 : drift * punch, hold ? 1 : drift * punch);
   ctx.translate(-W / 2, -H / 2);
-  if (t < 2.5) sHook(t);
-  else if (t < 4.5) sFees(t);
-  else if (t < 7.5) sSplit(t);
-  else if (t < 10) sClock(t);
-  else if (t < 12.5) sWeight(t);
+  if (t < 2.0) sPonzi(t);
+  else if (t < 3.5) sReveal(t);
+  else if (t < 6.0) sPyramid(t);
+  else if (t < 8.5) sClock(t);
+  else if (t < 11.0) sAlgo(t);
+  else if (t < 13.0) sWeight(t);
   else sEnd(t);
   ctx.restore();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   headline(t);
-  const fl = 0.15 * env(t, SLAMS, 14);
+  const fl = Math.max(0.15 * env(t, SLAMS, 14), t >= 2.0 && t < 2.12 ? 0.8 * (1 - (t - 2.0) / 0.12) : 0);
   if (fl > 0.01) { ctx.fillStyle = `rgba(255,255,255,${fl})`; ctx.fillRect(0, 0, W, H); }
   // soft vignette + faint grain
   const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.4, W / 2, H / 2, H * 0.85);
@@ -505,16 +520,17 @@ function buildAudio(ac, out, t0) {
   };
   // ---- the score
   SLAMS.forEach(s => kick(s, 1));                         // a kick on every text slam
-  thump(0.55, 0.8); whoosh(0.0, 0.55, 0.25);              // the pyramid lands
-  for (let b = 2.5; b < 12.5; b += 0.5) { if (!SLAMS.includes(b)) kick(b, 0.55); hat(b + 0.25); }   // light four-on-the-floor under the explainer
-  for (let b = 3.0; b < 12.5; b += 1.0) clap(b + 0.5, 0.22);
-  [1.0, 1.18, 1.36, 1.54, 1.72, 1.9, 2.08].forEach((s, i) => clink(s + 0.45, 0.1));
-  [3.0, 3.22, 3.44, 3.66].forEach((s, i) => chime(s, midi(79 + [0, 2, 4, 7][i]), 0.2));       // coins reach holder wallets
-  [5.5, 6.0, 6.5, 7.0].forEach(s => clink(s, 0.16));                                         // payouts pop out
-  [8.2, 8.8, 9.4, 10.0].forEach((s, i) => chime(s, midi(84 + [0, 2, 4, 5][i]), 0.18));       // each 15-minute round
-  whoosh(11.9, 0.6, 0.3);
-  thump(12.5, 0.9); chime(12.65, midi(77), 0.25); chime(12.68, midi(84), 0.2);              // end card
-  chime(13.3, midi(81), 0.14);
+  whoosh(1.4, 0.6, 0.35);                                 // into the reveal
+  thump(2.0, 0.9); chime(2.02, midi(84), 0.22); chime(2.05, midi(91), 0.14);   // elyzi.
+  whoosh(3.5, 0.5, 0.2); thump(4.0, 0.8);                 // the pyramid lands
+  for (let b = 4.0; b < 13.0; b += 0.5) { if (!SLAMS.includes(b)) kick(b, 0.55); hat(b + 0.25); }   // groove under the explainer
+  for (let b = 4.0; b < 13.0; b += 1.0) clap(b + 0.5, 0.22);
+  for (let i = 0; i < 8; i++) clink(4.5 + i * 0.16 + 0.42, 0.1);                            // HYPE coins rain onto the pyramid
+  [6.7, 7.3, 7.9, 8.5].forEach((s, i) => chime(s, midi(84 + [0, 2, 4, 5][i]), 0.18));       // each 15-minute round
+  whoosh(10.5, 0.5, 0.25);
+  whoosh(12.4, 0.6, 0.3);
+  thump(13.0, 0.9); chime(13.05, midi(77), 0.25); chime(13.08, midi(84), 0.2);              // end card
+  chime(13.6, midi(81), 0.14);
 }
 async function renderAudioWav() {
   const oac = new OfflineAudioContext(2, 48000 * DUR, 48000);
