@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hype³ — 3× Leveraged $HYPE Long</title>
+<style>
+  /* Perply's own fonts are embedded (DM Sans) plus Gelasio, a Georgia-style italic, so the file works offline. */
+  @font-face { font-family: 'DM Sans'; src: url(data:font/ttf;base64,__DMSANS_REG__) format('truetype'); font-weight: 400 500; }
+  @font-face { font-family: 'DM Sans'; src: url(data:font/ttf;base64,__DMSANS_BOLD__) format('truetype'); font-weight: 600 800; }
+  @font-face { font-family: 'PerplySerif'; src: url(data:font/woff2;base64,__SERIF__) format('woff2'); font-style: italic; font-weight: 400; }
+  html, body { margin: 0; height: 100%; background: #021216; overflow: hidden; }
+  body { display: grid; place-items: center; font-family: 'DM Sans', system-ui, sans-serif; }
+  #stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #ui { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 12px; padding-bottom: 5%;
+        background: linear-gradient(transparent 55%, rgba(2,18,22,.7)); transition: opacity .2s; }
+  #ui.hide { opacity: 0; pointer-events: none; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  button { font: 700 clamp(11px, 1.6vh, 16px)/1 'DM Sans', system-ui, sans-serif; color: #eef9f7; cursor: pointer;
+           padding: 1.1em 1.6em; border-radius: 10px; border: 1px solid #25474a; background: rgba(9,39,44,.9); }
+  button.primary { background: #a3eee1; color: #031b20; border-color: #a3eee1; }
+  button:hover { filter: brightness(1.1); }
+  button[disabled] { opacity: .5; cursor: default; }
+  #status { color: #a3eee1; font: 600 clamp(10px, 1.3vh, 13px)/1.4 system-ui, sans-serif; min-height: 1.4em; text-align: center; }
+  #clock { position: absolute; top: 3%; right: 2%; color: #a4bcc1; font: 600 clamp(10px, 1.4vh, 14px)/1 ui-monospace, monospace;
+           background: rgba(9,39,44,.85); border: 1px solid #25474a; padding: .4em .6em; border-radius: 6px; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1920" height="1080"></canvas>
+  <div id="ui">
+    <div id="clock">00:00</div>
+    <div class="row">
+      <button id="play" class="primary" type="button">▶ Play</button>
+      <button id="replay" type="button">↻ Replay</button>
+      <button id="download" type="button">⬇ Download video</button>
+    </div>
+    <div id="status"></div>
+  </div>
+</div>
+<script>
+/*
+  Hype³ — 15 s 16:9 promo, 1920x1080, drawn on a canvas from a master clock (render(t), t = 0..15).
+  Copy comes from hype3.xyz and the Hype³ X bio. Sound is Web Audio (no files); "Download video" records canvas + audio to .webm.
+  Beat grid: 120 BPM, one beat = 0.5 s.
+*/
+const W = 1920, H = 1080, DUR = 15;
+const C = { bg: '#061c1a', bg2: '#031210', panel: '#0a2e2a', raised: '#0f3a35', line: '#24504a', ink: '#eefaf6', muted: '#9fbdb6',
+  mint: '#5ff0cc', accent: '#3ff2c9', cyan: '#2fd6ad', red: '#ff9eaf', amber: '#f1c97a' };
+const SANS = "'DM Sans', system-ui, sans-serif", SERIF = "'PerplySerif', Georgia, serif";
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+// ------------------------------------------------------------------ helpers
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const easeOutExpo = x => { x = clamp(x); return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x); };
+const easeOutBack = x => { x = clamp(x); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const easeOut3 = x => 1 - Math.pow(1 - clamp(x), 3);
+const easeIn2 = x => { x = clamp(x); return x * x; };
+const easeInOut = x => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+function env(t, times, decay) { let v = 0; for (const ti of times) if (t >= ti - 1e-6) v = Math.max(v, Math.exp(-(t - ti) * decay)); return v; }
+function font(size, o = {}) { return o.serif ? `italic 400 ${size}px ${SERIF}` : `${o.weight || 500} ${size}px ${SANS}`; }
+function setFont(size, o = {}) { ctx.font = font(size, o); ctx.letterSpacing = (o.ls ?? (o.serif ? -size * 0.02 : -size * 0.035)) + 'px'; }
+function textW(s, size, o = {}) { ctx.save(); setFont(size, o); const w = ctx.measureText(s).width; ctx.restore(); return w; }
+function txt(s, x, y, o = {}) {
+  ctx.save(); setFont(o.size || 40, o); ctx.textAlign = o.align || 'left'; ctx.globalAlpha *= (o.alpha ?? 1);
+  if (o.glow) { ctx.shadowColor = o.glowColor || 'rgba(163,238,225,.5)'; ctx.shadowBlur = o.glow; }
+  ctx.fillStyle = o.color || C.ink; ctx.fillText(s, x, y); ctx.restore();
+}
+function rrect(x, y, w, h, r, fill, stroke, lw = 2) {
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+const SPR = {};
+function sprite(col) {
+  if (SPR[col]) return SPR[col];
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.2, col); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return (SPR[col] = c);
+}
+function glow(x, y, r, col, a = 1) { if (a <= 0 || r <= 0) return; ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(sprite(col), x - r, y - r, r * 2, r * 2); ctx.restore(); }
+
+// ------------------------------------------------------------------ headlines: two short lines, left column; the second in Perply's italic serif
+const HEADS = [
+  { t0: 2.2, out: 4.45, lines: [['Long $HYPE.', 0], ['Times three.', 0.5, true]] },
+  { t0: 4.5, out: 6.95, lines: [['Leverage, built', 0], ['into the token.', 0.5, true]] },
+  { t0: 7.0, out: 8.7, lines: [['Every trade', 0], ['grows the long.', 0.5, true]] },
+  { t0: 8.75, out: 10.45, lines: [['The upside', 0], ['flows to holders.', 0.5, true]] },
+  { t0: 10.5, out: 12.45, lines: [['Fees in on Montra.', 0], ['3× out on Hyperliquid.', 0.5, true]] },
+];
+const HX = 150, HMAXW = 720;
+function slamLine(s, x, y, size, serif, k, alpha) {
+  const sc = tt => lerp(1.4, 1.0, easeOutBack(tt / 0.28));
+  const draw = (scale, a) => {
+    ctx.save(); ctx.translate(x, y - size * 0.35); ctx.scale(scale, scale); ctx.translate(-x, -(y - size * 0.35));
+    setFont(size, { weight: 700 }); ctx.textAlign = 'left'; ctx.globalAlpha = a;
+    ctx.shadowColor = serif ? 'rgba(95,240,204,.45)' : 'rgba(0,0,0,.35)'; ctx.shadowBlur = serif ? 28 : 18;
+    ctx.fillStyle = serif ? C.mint : C.ink; ctx.fillText(s, x - size * 0.03, y);
+    ctx.restore();
+  };
+  if (k < 0.12) for (let f = 5; f >= 1; f--) draw(sc(Math.max(0, k - f / 60)), alpha * 0.1 * (6 - f) / 5);
+  draw(sc(k) * (1 + 0.008 * k), alpha);
+}
+function headline(t) {
+  const h = HEADS.find(h => t >= h.t0 && t < h.out);
+  if (!h) return;
+  const outK = P(t, h.out - 0.08, h.out);
+  const base = Math.min(118, ...h.lines.map(([s, , serif]) => HMAXW / (textW(s, 100, { weight: 700 }) * (serif ? 1.08 : 1)) * 100));
+  // eyebrow, like the site: a short mint rule + PERPLY / ELYSIUM
+  ctx.save(); ctx.globalAlpha = 1 - outK; ctx.fillStyle = C.mint; ctx.fillRect(HX, H / 2 - base * 1.35 - 8, 34, 3);
+  setFont(20, { weight: 700, ls: 4 }); ctx.fillStyle = C.muted; ctx.fillText('HYPE³  /  NLT™', HX + 52, H / 2 - base * 1.35);
+  ctx.restore();
+  let y = H / 2 - base * 0.25;
+  for (const [s, d, serif] of h.lines) {
+    const k = t - (h.t0 + d);
+    if (k >= 0) slamLine(s, HX, y, base * (serif ? 1.08 : 1), serif, k, 1 - outK);
+    y += base * 1.08;
+  }
+}
+
+// ------------------------------------------------------------------ art
+let LOGO = null, GRAIN;
+function backdrop(t, k = 1) {
+  ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  const gx = W * (0.7 + 0.05 * Math.sin(t * 0.4)), gy = H * (0.45 + 0.05 * Math.cos(t * 0.5));
+  const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, W * 0.6);
+  g.addColorStop(0, `rgba(47,214,173,${0.18 * k})`); g.addColorStop(0.5, `rgba(95,240,204,${0.06 * k})`); g.addColorStop(1, 'rgba(6,28,26,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // silk ribbons like the site's hero art
+  ctx.save(); ctx.globalAlpha = 0.5 * k;
+  for (let r = 0; r < 7; r++) {
+    ctx.beginPath();
+    for (let x = -40; x <= W + 40; x += 16) {
+      const y = H * 0.78 + r * 11 + Math.sin(x * 0.0026 + t * 0.6 + r * 0.12) * 110 + Math.sin(x * 0.0011 - t * 0.3) * 60;
+      x === -40 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    const lg = ctx.createLinearGradient(0, 0, W, 0);
+    lg.addColorStop(0, 'rgba(95,240,204,0)'); lg.addColorStop(0.55, 'rgba(95,240,204,.35)'); lg.addColorStop(1, 'rgba(95,240,204,0)');
+    ctx.strokeStyle = lg; ctx.lineWidth = 1.4; ctx.stroke();
+  }
+  ctx.restore();
+}
+function logo(cx, cy, w, o = {}) {
+  if (!LOGO) return;
+  const h = w * LOGO.height / LOGO.width, a = o.alpha ?? 1;
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(cx, cy); ctx.scale(o.s || 1, o.s || 1);
+  ctx.shadowColor = 'rgba(95,240,204,.65)'; ctx.shadowBlur = o.glow ?? 50;
+  ctx.drawImage(LOGO, -w / 2, -h / 2, w, h);
+  ctx.restore();
+}
+function wordmark(x, y, size, a = 1, align = 'center') { // Hype³
+  const wA = textW('Hype', size, { weight: 700, ls: -size * 0.03 }), wB = textW('3', size * 0.5, { weight: 700, ls: 0 });
+  const x0 = align === 'center' ? x - (wA + wB + size * 0.04) / 2 : x;
+  ctx.save(); ctx.globalAlpha = a;
+  setFont(size, { weight: 700, ls: -size * 0.03 }); ctx.textAlign = 'left'; ctx.fillStyle = C.ink; ctx.fillText('Hype', x0, y);
+  setFont(size * 0.5, { weight: 700, ls: 0 }); ctx.fillStyle = C.mint; ctx.fillText('3', x0 + wA + size * 0.04, y - size * 0.42);
+  ctx.restore();
+}
+function rings(t, t0, cx, cy, o = {}) {
+  const k = t - t0, life = o.life || 1.0; if (k < 0 || k > life) return;
+  for (let j = 0; j < (o.n || 2); j++) {
+    const pj = easeOut3(clamp((k - j * 0.09) / life)); if (pj <= 0) continue;
+    const r = (o.r0 || 40) + pj * (o.r1 || 700);
+    ctx.save(); ctx.globalAlpha = (1 - pj) * 0.85;
+    ctx.strokeStyle = j % 2 ? C.cyan : C.mint; ctx.lineWidth = (o.lw || 14) * (1 - pj) + 1.5;
+    ctx.shadowColor = 'rgba(163,238,225,.8)'; ctx.shadowBlur = 20;
+    ctx.beginPath(); ctx.ellipse(cx, cy, r, r * (o.flat ?? 1), 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+}
+function hypeCoin(x, y, r, t, o = {}) {
+  const a = o.alpha ?? 1; if (a <= 0) return;
+  glow(x, y, r * 2.6, C.accent, 0.35 * a);
+  const sq = Math.max(0.2, Math.abs(Math.cos(t * (o.spin ?? 4) + (o.ph || 0))));
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(sq, 1);
+  const g = ctx.createLinearGradient(-r, -r, r, r); g.addColorStop(0, '#e6fffa'); g.addColorStop(0.55, C.accent); g.addColorStop(1, '#1f9e8c');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(3,27,32,.45)'; ctx.lineWidth = r * 0.08; ctx.beginPath(); ctx.arc(0, 0, r * 0.74, 0, Math.PI * 2); ctx.stroke();
+  setFont(r * 0.9, { weight: 800, ls: 0 }); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.bg; ctx.fillText('H', 0, r * 0.05);
+  ctx.restore();
+}
+const RX = 1390;
+function panel(x, y, w, h, title, right, a = 1) { // the site's dark card style
+  ctx.save(); ctx.globalAlpha = a;
+  ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 20;
+  rrect(x, y, w, h, 22, 'rgba(9,39,44,.92)');
+  ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+  rrect(x, y, w, h, 22, null, C.line, 2);
+  if (title) { setFont(18, { weight: 700, ls: 3 }); ctx.fillStyle = C.muted; ctx.textAlign = 'left'; ctx.fillText(title, x + 32, y + 46); }
+  if (right) { setFont(18, { weight: 500, ls: 0 }); ctx.fillStyle = C.muted; ctx.textAlign = 'right'; ctx.fillText(right, x + w - 32, y + 46); }
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ scenes
+// 0-2.2  a HYPE line climbs, then the three coins slam in one by one and Hype³ lands
+function sIntro(t) {
+  ctx.fillStyle = C.bg2; ctx.fillRect(0, 0, W, H);
+  backdrop(t, P(t, 0.7, 1.4));
+  ctx.fillStyle = `rgba(3,18,16,${1 - P(t, 0.7, 1.4)})`; ctx.fillRect(0, 0, W, H);
+  const p = easeInOut(P(t, 0.0, 0.85)), fade = 1 - P(t, 0.8, 1.0);
+  if (fade > 0) {
+    const f = x => 820 - (x / W) * 520 + Math.sin(x * 0.012) * 40 + Math.sin(x * 0.037 + 1) * 14;
+    ctx.save(); ctx.globalAlpha = fade; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const x1 = lerp(-20, W + 20, p);
+    ctx.strokeStyle = C.mint; ctx.lineWidth = 6; ctx.shadowColor = 'rgba(95,240,204,.9)'; ctx.shadowBlur = 24;
+    ctx.beginPath(); for (let x = -20; x <= x1; x += 8) x <= -20 ? ctx.moveTo(x, f(x)) : ctx.lineTo(x, f(x)); ctx.stroke();
+    ctx.restore();
+    glow(x1, f(x1), 90, C.mint, fade);
+  }
+  // three coins: back, middle, front, each on a beat
+  const lw = 720, lx = W / 2, ly = 430;
+  // coin footprints inside the logo image (fractions of its width/height): back, middle, front
+  const lh = lw * LOGO.height / LOGO.width;
+  // front coin first, then the second and third stack out behind it: 1x, 2x, 3x
+  const COINS = [[0.305, 0.5, 0.305], [0.517, 0.5, 0.30], [0.69, 0.5, 0.30]].map(([u, v, r]) => [lx - lw / 2 + u * lw, ly - lh / 2 + v * lh, r * lw]);
+  const T0 = [0.8, 1.05, 1.3];
+  const shown = T0.filter(x => t >= x).length;
+  if (shown > 0) {
+    const k = t - T0[shown - 1];
+    const s = lerp(1.18, 1, easeOutBack(clamp(k / 0.28)));
+    ctx.save();
+    if (shown < 3) { ctx.beginPath(); for (let i = 0; i < shown; i++) { const [x, y, r] = COINS[i]; ctx.moveTo(x + r * 1.03, y); ctx.arc(x, y, r * 1.03, 0, Math.PI * 2); } ctx.clip(); }
+    const [fx, fy] = COINS[shown - 1];
+    if (shown > 1) { ctx.translate(-(1 - easeOutBack(clamp(k / 0.25))) * 60, 0); } else { ctx.translate(fx, fy); ctx.scale(s, s); ctx.translate(-fx, -fy); }
+    logo(lx, ly, lw, { glow: 30 + 50 * Math.exp(-k * 5) });
+    ctx.restore();
+    T0.forEach((t0, i) => rings(t, t0, COINS[i][0], COINS[i][1], { r0: COINS[i][2], r1: 260, lw: 10, life: 0.6, n: 1 }));
+  }
+  if (shown > 0 && t < 1.65) { const kk = t - T0[shown - 1]; ctx.save(); ctx.globalAlpha = 1 - P(t, 1.5, 1.65); ctx.translate(W / 2, 830); const sc2 = lerp(1.5, 1, easeOutBack(clamp(kk / 0.25))); ctx.scale(sc2, sc2); setFont(120, { weight: 700, ls: -2 }); ctx.textAlign = 'center'; ctx.fillStyle = C.mint; ctx.shadowColor = 'rgba(95,240,204,.7)'; ctx.shadowBlur = 30; ctx.fillText(shown + '×', 0, 0); ctx.restore(); }
+  if (t >= 1.65) { const e2 = easeOutBack(P(t, 1.65, 1.9)); ctx.save(); ctx.translate(W / 2, 860); ctx.scale(lerp(1.3, 1, e2), lerp(1.3, 1, e2)); wordmark(0, 0, 150, clamp(e2 * 1.3)); ctx.restore(); }
+}
+// 2.2-4.5  3x leveraged $HYPE long: three lines fan out from the entry, the 3x one wins
+function sLong(t) {
+  backdrop(t);
+  const x0 = RX - 420, x1 = RX + 400, y0 = 760;
+  const p = easeOut3(P(t, 2.3, 3.6));
+  ctx.save(); ctx.strokeStyle = 'rgba(95,240,204,.08)'; ctx.lineWidth = 1.5;
+  for (let y = 300; y <= 820; y += 65) { ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke(); }
+  ctx.restore();
+  [[1, '1×', 'rgba(164,188,193,.55)'], [2, '2×', 'rgba(95,240,204,.5)'], [3, '3×', C.mint]].forEach(([m, l, col]) => {
+    ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.strokeStyle = col; ctx.lineWidth = m === 3 ? 9 : 4;
+    if (m === 3) { ctx.shadowColor = 'rgba(95,240,204,.9)'; ctx.shadowBlur = 26; }
+    ctx.beginPath();
+    let ex = x0, ey = y0;
+    for (let i = 0; i <= 60 * p; i++) { const u = i / 60; ex = lerp(x0, x1, u); ey = y0 - m * (u * 150 + Math.sin(u * 16) * 14 * u); i ? ctx.lineTo(ex, ey) : ctx.moveTo(ex, ey); }
+    ctx.stroke(); ctx.shadowBlur = 0;
+    if (p > 0.05) {
+      if (m === 3) glow(ex, ey, 80, C.mint, 1);
+      setFont(m === 3 ? 40 : 26, { weight: 700, ls: 0 }); ctx.textAlign = 'left'; ctx.fillStyle = col; ctx.fillText(l, ex + 20, ey + 12);
+    }
+    ctx.restore();
+  });
+  glow(x0, y0, 40, C.ink, P(t, 2.3, 2.5));
+  ctx.save(); ctx.globalAlpha = P(t, 2.4, 2.6); setFont(18, { weight: 700, ls: 3 }); ctx.fillStyle = C.muted; ctx.textAlign = 'left'; ctx.fillText('ENTRY', x0 - 10, y0 + 46); ctx.restore();
+}
+// 4.5-7  the first Native Leverage Token
+function sToken(t) {
+  backdrop(t);
+  const e = easeOutBack(P(t, 4.5, 4.95));
+  const cx = RX, cy = 520;
+  rings(t, 4.5, cx, cy, { r0: 160, r1: 520, lw: 12, life: 0.9, n: 2 });
+  // orbit of tiny 3x chips
+  for (let i = 0; i < 12; i++) {
+    const a = i / 12 * Math.PI * 2 + (t - 4.5) * 0.6, r = 330;
+    const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r * 0.42, z = (Math.sin(a) + 1) / 2;
+    ctx.save(); ctx.globalAlpha = (0.25 + 0.6 * z) * P(t, 4.6, 4.9);
+    setFont(18 + 14 * z, { weight: 700, ls: 0 }); ctx.textAlign = 'center'; ctx.fillStyle = C.mint; ctx.fillText('3×', x, y);
+    ctx.restore();
+  }
+  logo(cx, cy, 560 * lerp(0.7, 1, e), { glow: 40 + 25 * Math.sin(t * 4) });
+  const be = easeOutBack(P(t, 5.0, 5.3));
+  if (be > 0) {
+    ctx.save(); ctx.globalAlpha = clamp(be); ctx.translate(cx, cy + 260); ctx.scale(be, be);
+    const w = textW('NATIVE LEVERAGE TOKEN™', 22, { weight: 700, ls: 4 }) + 56;
+    rrect(-w / 2, -28, w, 56, 28, 'rgba(95,240,204,.1)', C.mint, 2);
+    setFont(22, { weight: 700, ls: 4 }); ctx.textAlign = 'center'; ctx.fillStyle = C.mint; ctx.fillText('NATIVE LEVERAGE TOKEN™', 0, 8);
+    ctx.restore();
+  }
+}
+// 7-10.5  the NLT flywheel: trading fees scale the position -> profits to holders -> more trading
+function sFlywheel(t) {
+  backdrop(t);
+  const cx = RX, cy = 540, R = 280;
+  const sp = (t - 7.0) * (1.2 + 1.8 * P(t, 7.0, 10.5));          // spins up
+  // the wheel
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.strokeStyle = 'rgba(95,240,204,.15)'; ctx.lineWidth = 30; ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.rotate(sp);
+  for (let i = 0; i < 3; i++) {
+    ctx.save(); ctx.rotate(i * Math.PI * 2 / 3);
+    const g = ctx.createLinearGradient(R, 0, 0, R); g.addColorStop(0, 'rgba(95,240,204,0)'); g.addColorStop(1, C.mint);
+    ctx.strokeStyle = g; ctx.lineWidth = 30; ctx.lineCap = 'round'; ctx.shadowColor = 'rgba(95,240,204,.6)'; ctx.shadowBlur = 20;
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 0.5); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  // three stations around the wheel
+  const ST = [[-Math.PI / 2, 'TRADING FEES'], [Math.PI / 6, 'A BIGGER LONG'], [Math.PI * 5 / 6, 'HOLDERS']];
+  ST.forEach(([a, l], i) => {
+    const x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R;
+    const t0 = 7.2 + i * 0.35, e = easeOutBack(P(t, t0, t0 + 0.3));
+    // pulse as a spoke passes
+    const pass = (((sp - (a + Math.PI / 2)) % (Math.PI * 2 / 3)) + Math.PI * 2 / 3) % (Math.PI * 2 / 3);
+    const lit = Math.exp(-pass * 5);
+    ctx.save(); ctx.translate(x, y); ctx.scale(e * (1 + 0.12 * lit), e * (1 + 0.12 * lit));
+    ctx.shadowColor = 'rgba(95,240,204,.7)'; ctx.shadowBlur = 20 + 30 * lit;
+    ctx.fillStyle = '#0a2e2a'; ctx.beginPath(); ctx.arc(0, 0, 58, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0; ctx.lineWidth = 5; ctx.strokeStyle = C.mint; ctx.stroke();
+    setFont(40, { weight: 700, ls: 0 }); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.mint; ctx.fillText(['$', '3×', '↗'][i], 0, 2);
+    ctx.restore();
+    if (e > 0) {
+      ctx.save(); ctx.globalAlpha = clamp(e);
+      setFont(20, { weight: 700, ls: 3 }); ctx.fillStyle = C.ink; ctx.textBaseline = 'middle';
+      if (i === 0) { ctx.textAlign = 'center'; ctx.fillText(l, x, y - 92); }
+      else if (i === 1) { ctx.textAlign = 'left'; ctx.fillText(l, x - 40, y + 96); }
+      else { ctx.textAlign = 'right'; ctx.fillText(l, x + 40, y + 96); }
+      ctx.restore();
+    }
+  });
+  // HYPE coins riding the rim
+  for (let j = 0; j < 6; j++) {
+    const a = -sp * 0 + sp + j / 6 * Math.PI * 2;
+    hypeCoin(cx + Math.cos(a) * R, cy + Math.sin(a) * R, 18, t, { ph: j, alpha: P(t, 7.4, 7.7) });
+  }
+  logo(cx, cy, 250, { glow: 30 });
+}
+// 10.5-12.5  where it runs: fees on Montra -> a 3x long on Hyperliquid
+function sFlow(t) {
+  backdrop(t);
+  const nodes = [[RX - 330, 'MONTRA', 'creator fees in HYPE'], [RX, 'CONVERT', 'HYPE to USDC'], [RX + 330, 'HYPERLIQUID', '3× HYPE long']];
+  const y = 540;
+  nodes.forEach(([x, l, sub], i) => {
+    const t0 = 10.55 + i * 0.3, e = easeOutBack(P(t, t0, t0 + 0.3));
+    if (i > 0) { // connector
+      const px = nodes[i - 1][0], q = easeOut3(P(t, t0 - 0.15, t0 + 0.1));
+      ctx.save(); ctx.strokeStyle = 'rgba(95,240,204,.5)'; ctx.lineWidth = 4; ctx.setLineDash([10, 10]); ctx.lineDashOffset = -t * 80;
+      ctx.beginPath(); ctx.moveTo(px + 120, y); ctx.lineTo(lerp(px + 120, x - 120, q), y); ctx.stroke(); ctx.restore();
+      const ph = ((t - t0) * 1.6) % 1; if (t > t0) hypeCoin(lerp(px + 130, x - 130, ph), y, 16, t, { alpha: Math.sin(Math.PI * ph) });
+    }
+    if (e <= 0) return;
+    ctx.save(); ctx.translate(x, y); ctx.scale(e, e);
+    ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 16;
+    rrect(-115, -115, 230, 230, 34, 'rgba(10,46,42,.95)'); ctx.shadowColor = 'transparent'; ctx.shadowOffsetY = 0;
+    rrect(-115, -115, 230, 230, 34, null, i === 2 ? C.mint : C.line, i === 2 ? 3 : 2);
+    if (i === 2) { setFont(84, { weight: 700, ls: -2 }); ctx.textAlign = 'center'; ctx.fillStyle = C.mint; ctx.shadowColor = 'rgba(95,240,204,.7)'; ctx.shadowBlur = 24; ctx.fillText('3×', 0, 28); ctx.shadowBlur = 0; }
+    else if (i === 0) { setFont(70, { weight: 700, ls: 0 }); ctx.textAlign = 'center'; ctx.fillStyle = C.mint; ctx.fillText('$', 0, 26); }
+    else { setFont(60, { weight: 700, ls: 0 }); ctx.textAlign = 'center'; ctx.fillStyle = C.mint; ctx.fillText('⇄', 0, 22); }
+    ctx.restore();
+    ctx.save(); ctx.globalAlpha = clamp(e);
+    setFont(24, { weight: 700, ls: 3 }); ctx.textAlign = 'center'; ctx.fillStyle = C.ink; ctx.fillText(l, x, y + 170);
+    setFont(22, { weight: 500, ls: 0 }); ctx.fillStyle = C.muted; ctx.fillText(sub, x, y + 204);
+    ctx.restore();
+  });
+}
+// 12.5-15  end card
+function sEnd(t) {
+  backdrop(t, 1.2);
+  const k = t - 12.5, e = easeOutBack(clamp(k / 0.4));
+  rings(t, 12.5, W / 2, 380, { r0: 160, r1: 900, lw: 16, life: 1.1, n: 2, flat: 0.6 });
+  const pulse = 1 + 0.015 * Math.sin(Math.min(t, 14.6) * 4);
+  logo(W / 2, 380, 560 * lerp(1.3, 1, e) * pulse, { glow: 45 + 25 * Math.sin(Math.min(t, 14.6) * 4) });
+  const e2 = easeOutBack(P(t, 12.75, 13.05));
+  if (e2 > 0) { ctx.save(); ctx.translate(W / 2, 760); ctx.scale(lerp(1.3, 1, e2), lerp(1.3, 1, e2)); wordmark(0, 0, 130, clamp(e2 * 1.3)); ctx.restore(); }
+  const a3 = P(t, 13.15, 13.4);
+  if (a3 > 0) {
+    ctx.save(); ctx.globalAlpha = a3;
+    const s1 = 'Hold the token. ', s2 = 'Ride the 3× long.';
+    const w1 = textW(s1, 48, { weight: 600 }), w2 = textW(s2, 48, { weight: 700 }), x0 = W / 2 - (w1 + w2) / 2;
+    setFont(48, { weight: 600 }); ctx.textAlign = 'left'; ctx.fillStyle = C.ink; ctx.fillText(s1, x0, 840);
+    setFont(48, { weight: 700 }); ctx.fillStyle = C.mint; ctx.fillText(s2, x0 + w1, 840);
+    ctx.restore();
+  }
+  const a4 = easeOutBack(P(t, 13.5, 13.8));
+  if (a4 > 0) {
+    ctx.save(); ctx.globalAlpha = clamp(a4);
+    const bw = 320, bh = 76, y = 885;
+    ctx.translate(W / 2, y + bh / 2); ctx.scale(lerp(0.8, 1, a4), lerp(0.8, 1, a4)); ctx.translate(-W / 2, -(y + bh / 2));
+    ctx.shadowColor = 'rgba(95,240,204,.5)'; ctx.shadowBlur = 30;
+    rrect(W / 2 - bw / 2, y, bw, bh, 38, C.mint); ctx.shadowBlur = 0;
+    setFont(32, { weight: 700, ls: 0 }); ctx.textAlign = 'center'; ctx.fillStyle = C.bg; ctx.fillText('hype3.xyz', W / 2, y + 50);
+    ctx.restore();
+  }
+  ctx.save(); ctx.globalAlpha = P(t, 13.9, 14.2) * 0.8; setFont(17, { weight: 700, ls: 3 }); ctx.textAlign = 'center'; ctx.fillStyle = C.muted;
+  ctx.fillText('OPENING SOON  ·  CA SOON  ·  LEVERAGE INCREASES GAINS AND LOSSES', W / 2, 1030); ctx.restore();
+}
+// ------------------------------------------------------------------ frame
+const SLAMS = HEADS.flatMap(h => h.lines.map(l => +(h.t0 + l[1]).toFixed(2))).concat([0.8, 1.05, 1.3, 1.65, 12.5, 12.75]);
+const IMPACTS = [1.3, 4.5, 12.5];
+function render(t) {
+  t = clamp(t, 0, DUR - 1e-4);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0; ctx.filter = 'none';
+  const hold = t > 14.6, ss = Math.min(t, 14.6);
+  const drift = 1.012 + 0.01 * Math.sin(ss * 0.7);
+  const punch = 1 + 0.03 * env(t, SLAMS, 10);
+  const shake = 8 * env(t, SLAMS, 15) + 16 * env(t, IMPACTS, 10);
+  ctx.save();
+  ctx.translate(W / 2 + (hold ? 0 : Math.sin(ss * 0.5) * 8 + (hash(t * 133) - .5) * 2 * shake), H / 2 + (hold ? 0 : Math.cos(ss * 0.4) * 6 + (hash(t * 171) - .5) * 2 * shake));
+  ctx.scale(hold ? 1 : drift * punch, hold ? 1 : drift * punch);
+  ctx.translate(-W / 2, -H / 2);
+  if (t < 2.2) sIntro(t);
+  else if (t < 4.5) sLong(t);
+  else if (t < 7.0) sToken(t);
+  else if (t < 10.5) sFlywheel(t);
+  else if (t < 12.5) sFlow(t);
+  else sEnd(t);
+  ctx.restore();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  headline(t);
+  const fl = Math.max(0.15 * env(t, SLAMS, 14), 0.3 * env(t, [1.3, 12.5], 10));
+  if (fl > 0.01) { ctx.fillStyle = `rgba(230,255,250,${fl})`; ctx.fillRect(0, 0, W, H); }
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, H * 1.05);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.45)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.globalAlpha = 0.04; ctx.globalCompositeOperation = 'overlay';
+  const fr = Math.floor(ss * 30), ox = Math.floor(hash(fr) * 256), oy = Math.floor(hash(fr + 0.5) * 256);
+  for (let x = -ox; x < W; x += 256) for (let y = -oy; y < H; y += 256) ctx.drawImage(GRAIN, x, y);
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ sound (Web Audio, no files)
+function buildAudio(ac, out, t0) {
+  const sr = ac.sampleRate;
+  let seed = 23; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const noise = d => { const b = ac.createBuffer(1, Math.ceil(d * sr), sr), c = b.getChannelData(0); for (let i = 0; i < c.length; i++) c[i] = rnd() * 2 - 1; return b; };
+  const master = ac.createGain(); master.gain.value = 0.72;
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.003; comp.release.value = 0.2;
+  master.connect(comp); comp.connect(out);
+  const at = s => t0 + s;
+  const midi = m => 440 * Math.pow(2, (m - 69) / 12);
+  // dark, driving pad: Am9 -> Fmaj7 -> Cmaj7 -> Gsus, two bars each
+  const prog = [[45, 57, 60, 64, 71], [41, 57, 60, 64, 69], [48, 55, 59, 64, 67], [43, 55, 60, 62, 67]];
+  const padBus = ac.createGain(); padBus.gain.value = 0.15;
+  const padLp = ac.createBiquadFilter(); padLp.type = 'lowpass'; padLp.frequency.setValueAtTime(500, at(0)); padLp.frequency.linearRampToValueAtTime(2600, at(12.5)); padLp.frequency.linearRampToValueAtTime(1200, at(15));
+  padBus.connect(padLp); padLp.connect(master);
+  for (let i = 0; i < 7; i++) {
+    const chord = prog[i % 4], s = i * 2, e = Math.min(12.5, s + 2.1);
+    if (s >= 12.5) break;
+    chord.forEach(n => { for (const det of [-7, 7]) {
+      const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = midi(n) * Math.pow(2, det / 1200);
+      const g = ac.createGain(); g.gain.setValueAtTime(0, at(s)); g.gain.linearRampToValueAtTime(0.09, at(s + 0.2)); g.gain.setValueAtTime(0.09, at(e - 0.15)); g.gain.linearRampToValueAtTime(0, at(e));
+      o.connect(g); g.connect(padBus); o.start(at(s)); o.stop(at(e + 0.05));
+    } });
+    // pulsing sub bass in eighths
+    for (let b = 0; b < 8; b++) {
+      const st = s + b * 0.25; if (st >= 12.5 || st < 2.2) continue;
+      const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = midi(chord[0] - 12);
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(st)); g.gain.exponentialRampToValueAtTime(b % 2 ? 0.18 : 0.3, at(st + 0.01)); g.gain.exponentialRampToValueAtTime(0.0001, at(st + 0.22));
+      o.connect(g); g.connect(master); o.start(at(st)); o.stop(at(st + 0.24));
+    }
+  }
+  const kick = (s, v = 1) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(150, at(s)); o.frequency.exponentialRampToValueAtTime(44, at(s + 0.1));
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(0.9 * v, at(s + 0.004)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.38));
+    o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 0.4));
+  };
+  const hat = (s, v = 0.1) => {
+    const n = ac.createBufferSource(); n.buffer = noise(0.05);
+    const hp = ac.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 8000;
+    const g = ac.createGain(); g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.045));
+    n.connect(hp); hp.connect(g); g.connect(master); n.start(at(s));
+  };
+  const clap = (s, v = 0.28) => {
+    const n = ac.createBufferSource(); n.buffer = noise(0.2);
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1700; bp.Q.value = 0.8;
+    const g = ac.createGain(); g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.18));
+    n.connect(bp); bp.connect(g); g.connect(master); n.start(at(s));
+  };
+  const chime = (s, f, v = 0.2) => {
+    [1, 2.01, 3.02].forEach((m, i) => {
+      const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = f * m;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v / (i + 1), at(s + 0.005)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.9 / (i + 1)));
+      o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 1));
+    });
+  };
+  const tick = (s, f = 2000, v = 0.08) => {
+    const o = ac.createOscillator(), g = ac.createGain(); o.type = 'square'; o.frequency.value = f;
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = 4;
+    g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 0.03));
+    o.connect(bp); bp.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 0.04));
+  };
+  const whoosh = (s, d, v = 0.3) => {
+    const n = ac.createBufferSource(); n.buffer = noise(d);
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 1.1;
+    bp.frequency.setValueAtTime(300, at(s)); bp.frequency.exponentialRampToValueAtTime(7000, at(s + d));
+    const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v, at(s + d * 0.92)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + d));
+    n.connect(bp); bp.connect(g); g.connect(master); n.start(at(s));
+  };
+  const boom = (s, v = 1) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.setValueAtTime(95, at(s)); o.frequency.exponentialRampToValueAtTime(30, at(s + 1.0));
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(1.0 * v, at(s + 0.01)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 2.0));
+    o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 2.1));
+    const n = ac.createBufferSource(); n.buffer = noise(1.2);
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3000, at(s)); lp.frequency.exponentialRampToValueAtTime(200, at(s + 1.1));
+    const ng = ac.createGain(); ng.gain.setValueAtTime(0.35 * v, at(s)); ng.gain.exponentialRampToValueAtTime(0.0001, at(s + 1.2));
+    n.connect(lp); lp.connect(ng); ng.connect(master); n.start(at(s));
+  };
+  const finalChord = s => {
+    [33, 45, 57, 60, 64, 67, 71, 76].forEach((n, j) => { for (const det of [-7, 7]) {
+      const o = ac.createOscillator(); o.type = j < 2 ? 'sine' : 'sawtooth'; o.frequency.value = midi(n) * Math.pow(2, det / 1200);
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3400, at(s)); lp.frequency.exponentialRampToValueAtTime(800, at(s + 3));
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(j < 2 ? 0.24 : 0.045, at(s + 0.02)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 3.3));
+      o.connect(lp); lp.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + 3.35));
+    } });
+  };
+  // ---- the score
+  whoosh(0.0, 0.85, 0.3);                                    // the HYPE line climbs
+  [0.8, 1.05, 1.3].forEach((s, i) => { chime(s, midi(76 + [0, 4, 7][i]), 0.2); });   // three coins, three notes
+  boom(1.3, 0.9);
+  SLAMS.forEach(s => kick(s, 1));                            // a kick on every slam
+  for (let b = 2.2; b < 12.5; b += 0.5) { if (!SLAMS.includes(+b.toFixed(2))) kick(b, 0.6); }
+  for (let b = 2.2; b < 12.5; b += 0.25) hat(b + 0.125, 0.08);
+  for (let b = 2.7; b < 12.5; b += 1.0) clap(b, 0.24);
+  [2.4, 2.75, 3.1].forEach((s, i) => tick(s, 1600 + i * 400, 0.12));   // 1x, 2x, 3x
+  chime(5.0, midi(88), 0.18); chime(5.03, midi(95), 0.1);             // the NLT badge
+  for (let i = 0; i < 14; i++) tick(7.2 + i * 0.25 * (1 - i * 0.03), 2200, 0.05);   // the flywheel spinning up
+  [7.2, 7.55, 7.9].forEach((s, i) => chime(s, midi(81 + [0, 4, 7][i]), 0.14));
+  [10.55, 10.85, 11.15].forEach((s, i) => chime(s, midi(84 + [0, 3, 7][i]), 0.16));   // Montra -> convert -> Hyperliquid
+  whoosh(11.9, 0.6, 0.35);
+  boom(12.5, 1.0); finalChord(12.5); chime(12.75, midi(88), 0.2); chime(13.5, midi(93), 0.12);
+}
+async function renderAudioWav() {
+  const oac = new OfflineAudioContext(2, 48000 * DUR, 48000);
+  buildAudio(oac, oac.destination, 0);
+  const buf = await oac.startRendering();
+  const n = buf.length, ch = [buf.getChannelData(0), buf.getChannelData(1)];
+  const view = new DataView(new ArrayBuffer(44 + n * 4));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); view.setUint32(4, 36 + n * 4, true); w(8, 'WAVE'); w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 2, true);
+  view.setUint32(24, 48000, true); view.setUint32(28, 48000 * 4, true); view.setUint16(32, 4, true); view.setUint16(34, 16, true); w(36, 'data'); view.setUint32(40, n * 4, true);
+  for (let i = 0, o = 44; i < n; i++) for (let c = 0; c < 2; c++, o += 2) view.setInt16(o, Math.max(-1, Math.min(1, ch[c][i])) * 32767, true);
+  let bin = ''; const bytes = new Uint8Array(view.buffer); for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// ------------------------------------------------------------------ playback, controls, recording
+const ui = document.getElementById('ui'), clockEl = document.getElementById('clock'), statusEl = document.getElementById('status');
+const bPlay = document.getElementById('play'), bReplay = document.getElementById('replay'), bDl = document.getElementById('download');
+let ac = null, startAt = 0, playing = false, recorder = null;
+const fmt = s => `00:${String(Math.floor(s)).padStart(2, '0')}`;
+function showUI(on) { ui.classList.toggle('hide', !on); }
+async function begin(record) {
+  if (playing) return;
+  ac = ac || new (window.AudioContext || window.webkitAudioContext)();
+  await ac.resume();
+  const out = ac.createGain(); out.connect(ac.destination);
+  let dest = null;
+  if (record) { dest = ac.createMediaStreamDestination(); out.connect(dest); }
+  startAt = ac.currentTime + 0.15;
+  buildAudio(ac, out, startAt);
+  if (record) {
+    const stream = cv.captureStream(60);
+    dest.stream.getAudioTracks().forEach(tr => stream.addTrack(tr));
+    const types = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+    const mime = types.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+    const chunks = [];
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 16000000, audioBitsPerSecond: 192000 });
+    recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: 'video/webm' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'hype3-promo.webm';
+      document.body.appendChild(a); a.click(); a.remove();
+      statusEl.textContent = 'Saved hype3-promo.webm'; bDl.disabled = false;
+    };
+    render(0); recorder.start(); statusEl.textContent = 'Recording…'; bDl.disabled = true;
+  } else statusEl.textContent = '';
+  playing = true; showUI(false);
+  requestAnimationFrame(loop);
+}
+function loop() {
+  if (!playing) return;
+  const t = Math.max(0, ac.currentTime - startAt);
+  render(Math.min(t, DUR - 1e-4));
+  if (t >= DUR) {
+    playing = false; render(DUR - 1e-4);
+    if (recorder && recorder.state === 'recording') setTimeout(() => recorder.stop(), 250);
+    recorder = null; clockEl.textContent = fmt(DUR); showUI(true);
+    return;
+  }
+  requestAnimationFrame(loop);
+}
+bPlay.addEventListener('click', () => begin(false));
+bReplay.addEventListener('click', () => begin(false));
+bDl.addEventListener('click', () => begin(true));
+
+window.render = render;
+window.renderAudioWav = renderAudioWav;
+window.DUR = DUR;
+window.ready = (async () => {
+  try { await Promise.all([document.fonts.load(`500 100px ${SANS}`), document.fonts.load(`700 40px ${SANS}`), document.fonts.load(`italic 400 100px ${SERIF}`)]); } catch (e) {}
+  LOGO = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = 'data:image/png;base64,__LOGO__'; });
+  GRAIN = document.createElement('canvas'); GRAIN.width = GRAIN.height = 256;
+  const gg = GRAIN.getContext('2d'), id = gg.createImageData(256, 256);
+  for (let i = 0; i < id.data.length; i += 4) { const v = Math.floor(hash(i * 0.37) * 255); id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+  gg.putImageData(id, 0, 0);
+  return true;
+})();
+window.ready.then(() => { render(1.95); clockEl.textContent = fmt(0); });
+</script>
+</body>
+</html>
