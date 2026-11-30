@@ -1,0 +1,224 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Perply droplet banner</title>
+<style>
+  @font-face { font-family: 'DM Sans'; src: url(../assets/dm-sans-regular.ttf); font-weight: 400 500; }
+  @font-face { font-family: 'DM Sans'; src: url(../assets/dm-sans-bold.ttf); font-weight: 600 800; }
+  @font-face { font-family: 'PerplySerif'; src: url(../assets/Gelasio-Italic.woff2); font-style: italic; font-weight: 400; }
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// Perply droplet banner, 3:1. Droplets stream in, swirl, merge into the wave M, then PERPLY and the tagline reveal.
+// Deterministic: render(t) draws the frame at t seconds. ?w=1500 sets the width (height = w / 3).
+const Wq = Number(new URLSearchParams(location.search).get('w') || 960);
+const W = 960, H = 320, S = Wq / W, DUR = 10.8;          // layout in 960x320 units, scaled to the output size
+const C = { bg: '#031b20', bg2: '#05262c', mint: '#a3eee1', accent: '#68efcf', cyan: '#34b7dd', ink: '#eef9f7', muted: '#a4bcc1' };
+const SANS = "'DM Sans', system-ui, sans-serif", SERIF = "'PerplySerif', Georgia, serif";
+const cv = document.getElementById('c'); cv.width = Wq; cv.height = Math.round(Wq / 3);
+const ctx = cv.getContext('2d');
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const easeOutBack = x => { x = clamp(x); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const easeOut3 = x => 1 - Math.pow(1 - clamp(x), 3);
+function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+let LOGO, TARGETS = [], GLOW;
+const SHINE = document.createElement('canvas');
+const N = 190;
+const L0 = { x: 480, y: 150, w: 330 };   // where the logo forms
+const L1 = { x: 205, y: 160, w: 300 };   // where it settles beside the wordmark
+
+// ------------------------------------------------------------------ background: dark teal with drifting diagonal silk strokes
+function backdrop(t) {
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, '#04222a'); g.addColorStop(0.5, C.bg); g.addColorStop(1, '#062c33');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  for (let i = 0; i < 16; i++) {
+    const off = ((hash(i) * 1400 + t * (14 + 10 * hash(i + 3))) % 1400) - 300;
+    ctx.globalAlpha = 0.1 + 0.1 * hash(i + 5);
+    ctx.strokeStyle = i % 3 ? '#12555b' : '#1b6d70';
+    ctx.lineWidth = 14 + 30 * hash(i + 7); ctx.lineCap = 'round';
+    ctx.beginPath();
+    const y0 = -60 + hash(i + 9) * 80;
+    ctx.moveTo(off, y0);
+    ctx.bezierCurveTo(off + 120, y0 + 140, off + 60, y0 + 260, off + 220, H + 80);
+    ctx.stroke();
+  }
+  ctx.restore();
+  const v = ctx.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.62);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.45)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+}
+
+// ------------------------------------------------------------------ droplets
+// each droplet: swims in along a sinuous stream, gets pulled into a vortex, then lands on a point inside the M
+const DROPS = Array.from({ length: N }, (_, i) => ({
+  s: 0.05 + Math.pow(hash(i * 1.3), 0.8) * 2.9,   // when it enters from the left
+  off: (hash(i * 2.1) - 0.5) * 70,               // lateral spread of the school
+  sp: 300 + 90 * hash(i * 3.7),                  // swim speed
+  ph: hash(i * 5.3) * 6.28,
+  a0: hash(i * 7.9) * Math.PI * 2,               // vortex angle
+  r0: 120 + 90 * hash(i * 9.1),                  // vortex radius
+  sz: 3.2 + 3.6 * hash(i * 11.3),
+}));
+function streamPos(d, t) {
+  const u = t - d.s;
+  const x = -40 + d.sp * u;
+  const y = 165 + Math.sin(x * 0.011 + 0.4) * 46 + Math.sin(x * 0.027 + d.ph) * 8 + d.off * (0.6 + 0.4 * Math.sin(u * 1.7 + d.ph));
+  return [x, y];
+}
+function vortexPos(d, t) {
+  const k = Math.max(0, t - 2.6);
+  const ang = d.a0 + k * (2.4 + 1.6 * P(t, 3.5, 5.5));
+  const r = d.r0 * lerp(1, 0.35, smooth(P(t, 3.2, 5.6)));
+  return [L0.x + Math.cos(ang) * r * 1.25, L0.y + Math.sin(ang) * r * 0.62];
+}
+function dropPos(d, i, t) {
+  let p = streamPos(d, t);
+  const b1 = smooth(P(t, 2.7 + d.s * 0.25, 4.0 + d.s * 0.25));
+  if (b1 > 0) { const v = vortexPos(d, t); p = [lerp(p[0], v[0], b1), lerp(p[1], v[1], b1)]; }
+  const b2 = smooth(P(t, 5.0 + hash(i) * 0.4, 6.2 + hash(i) * 0.3));
+  if (b2 > 0) { const tg = TARGETS[i % TARGETS.length]; p = [lerp(p[0], tg[0], b2), lerp(p[1], tg[1], b2)]; }
+  return p;
+}
+function drawDrop(x, y, vx, vy, r, a) {
+  if (a <= 0) return;
+  const sp = Math.hypot(vx, vy);
+  const ang = Math.atan2(vy, vx);
+  const tail = Math.min(3.4, 1 + sp * 0.006);
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.rotate(ang);
+  const g = ctx.createRadialGradient(-r * 0.3, -r * 0.35, 0, 0, 0, r * 1.2);
+  g.addColorStop(0, '#f2fffc'); g.addColorStop(0.45, C.mint); g.addColorStop(1, '#4fcdb9');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, false);                 // head (front)
+  ctx.quadraticCurveTo(-r * tail * 0.6, r * 0.6, -r * tail * 1.4, 0); // tail
+  ctx.quadraticCurveTo(-r * tail * 0.6, -r * 0.6, 0, -r);
+  ctx.fill();
+  ctx.restore();
+}
+function droplets(t) {
+  const merge = P(t, 5.9, 6.6);
+  for (let i = 0; i < N; i++) {
+    const d = DROPS[i];
+    if (t < d.s) continue;
+    const [x, y] = dropPos(d, i, t);
+    const [px, py] = dropPos(d, i, t - 1 / 30);
+    if (x < -30) continue;
+    const grow = lerp(1, 2.1, smooth(P(t, 5.2, 6.3)));
+    drawDrop(x, y, (x - px) * 30, (y - py) * 30, d.sz * grow, 1 - merge);
+  }
+}
+
+// ------------------------------------------------------------------ logo + type
+function logo(x, y, w, o = {}) {
+  const h = w * LOGO.height / LOGO.width;
+  ctx.save(); ctx.globalAlpha = o.alpha ?? 1;
+  ctx.translate(x, y); ctx.scale(o.s || 1, o.s || 1);
+  if (o.glow) { ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = (o.alpha ?? 1) * o.glow; ctx.drawImage(GLOW, -w * 0.75, -h * 0.75 - h * 0.25, w * 1.5, h * 2); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = o.alpha ?? 1; }
+  ctx.shadowColor = 'rgba(163,238,225,.8)'; ctx.shadowBlur = 18 + 30 * (o.glow || 0);
+  ctx.drawImage(LOGO, -w / 2, -h / 2, w, h);
+  ctx.restore();
+}
+function setFont(size, o = {}) { ctx.font = o.serif ? `italic 400 ${size}px ${SERIF}` : `${o.weight || 500} ${size}px ${SANS}`; ctx.letterSpacing = (o.ls ?? 0) + 'px'; }
+function wordmark(t) {
+  const letters = [['P', 0], ['E', 0], ['R', 0], ['P', 0], ['L', 1], ['Y', 1]];
+  const size = 104, x0 = 395, y = 185;
+  let x = x0;
+  letters.forEach(([ch, serif], i) => {
+    const t0 = 7.5 + i * 0.09, k = t - t0;
+    setFont(serif ? size * 1.06 : size, serif ? { serif: true } : { weight: 500, ls: 2 });
+    const w = ctx.measureText(ch).width;
+    if (k >= 0) {
+      const e = easeOutBack(clamp(k / 0.32));
+      ctx.save(); ctx.globalAlpha = clamp(k / 0.12);
+      ctx.translate(x + w / 2, y - size * 0.35); ctx.scale(lerp(0.4, 1, e), lerp(0.4, 1, e)); ctx.translate(-(x + w / 2), -(y - size * 0.35));
+      ctx.shadowColor = serif ? 'rgba(163,238,225,.6)' : 'rgba(0,0,0,.4)'; ctx.shadowBlur = serif ? 18 : 10;
+      ctx.fillStyle = serif ? C.mint : C.ink; ctx.fillText(ch, x, y);
+      ctx.restore();
+      // a small splash where each letter lands
+      if (k < 0.35) for (let j = 0; j < 6; j++) {
+        const a = -Math.PI * (0.15 + 0.7 * hash(i * 9 + j)), sp = 60 + 90 * hash(i * 7 + j), q = k / 0.35;
+        ctx.save(); ctx.globalAlpha = 1 - q; ctx.fillStyle = C.mint;
+        ctx.beginPath(); ctx.arc(x + w / 2 + Math.cos(a) * sp * q, y - 10 + Math.sin(a) * sp * q + 120 * q * q, 2.4, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+      }
+    }
+    x += w + (serif ? 0 : 2);
+  });
+  const ta = P(t, 8.5, 9.0);
+  if (ta > 0) {
+    ctx.save(); ctx.globalAlpha = ta;
+    setFont(25, { weight: 500, ls: 0.5 }); ctx.fillStyle = C.muted;
+    const s1 = 'Elysium memecoins. ', w1 = ctx.measureText(s1).width;
+    ctx.fillText(s1, x0 + 4, 236 + (1 - easeOut3(ta)) * 10);
+    setFont(27, { serif: true }); ctx.fillStyle = C.mint; ctx.fillText('Long or short.', x0 + 4 + w1, 236 + (1 - easeOut3(ta)) * 10);
+    ctx.restore();
+  }
+}
+
+function render(t) {
+  ctx.setTransform(S, 0, 0, S, 0, 0);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.shadowBlur = 0;
+  backdrop(Math.min(t, 10.2));
+  droplets(t);
+  // the merged blob becomes the logo
+  const form = smooth(P(t, 5.9, 6.6));
+  const slide = smooth(P(t, 6.9, 7.6));
+  if (form > 0) {
+    const pulse = Math.exp(-Math.max(0, t - 6.6) * 2.2);
+    const x = lerp(L0.x, L1.x, slide), y = lerp(L0.y, L1.y, slide), w = lerp(L0.w, L1.w, slide);
+    logo(x, y, w, { alpha: form, s: 1 + 0.06 * pulse * Math.sin(Math.max(0, t - 6.6) * 14), glow: 0.35 + 0.9 * pulse });
+    // a shine sweeps across once it forms
+    const sh = P(t, 6.5, 7.3);
+    if (sh > 0 && sh < 1) { // a shine sweeps across the M only (masked by the logo)
+      const h = w * LOGO.height / LOGO.width, sc = 2;
+      SHINE.width = Math.ceil(w * sc); SHINE.height = Math.ceil(h * sc);
+      const m = SHINE.getContext('2d');
+      m.drawImage(LOGO, 0, 0, SHINE.width, SHINE.height);
+      m.globalCompositeOperation = 'source-in';
+      const sx = lerp(-0.3, 1.3, sh) * SHINE.width;
+      const g = m.createLinearGradient(sx - 60 * sc, 0, sx + 60 * sc, SHINE.height); g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,1)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      m.fillStyle = g; m.fillRect(0, 0, SHINE.width, SHINE.height);
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.75 * Math.sin(Math.PI * sh);
+      ctx.drawImage(SHINE, x - w / 2, y - h / 2, w, h);
+      ctx.restore();
+    }
+  }
+  wordmark(t);
+  // fade the loop seam: brief dip at the very end
+  const f = P(t, DUR - 0.35, DUR);
+  if (f > 0) { ctx.fillStyle = `rgba(3,27,32,${f})`; ctx.fillRect(0, 0, W, H); }
+}
+
+window.ready = (async () => {
+  await Promise.all([document.fonts.load(`500 100px ${SANS}`), document.fonts.load(`italic 400 100px ${SERIF}`)]);
+  LOGO = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = '../assets/logo-m.png'; });
+  // soft glow sprite behind the logo
+  GLOW = document.createElement('canvas'); GLOW.width = GLOW.height = 256;
+  const gg = GLOW.getContext('2d'), gr = gg.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gr.addColorStop(0, 'rgba(163,238,225,.55)'); gr.addColorStop(1, 'rgba(163,238,225,0)'); gg.fillStyle = gr; gg.fillRect(0, 0, 256, 256);
+  // target points sampled from inside the M at its forming position
+  const w = L0.w, h = Math.round(w * LOGO.height / LOGO.width);
+  const oc = document.createElement('canvas'); oc.width = w; oc.height = h;
+  const o = oc.getContext('2d'); o.drawImage(LOGO, 0, 0, w, h);
+  const px = o.getImageData(0, 0, w, h).data, pts = [];
+  for (let y = 2; y < h; y += 5) for (let x = 2; x < w; x += 5) if (px[(y * w + x) * 4 + 3] > 140) pts.push([L0.x - w / 2 + x, L0.y - h / 2 + y]);
+  pts.sort((a, b) => hash(a[0] * 3.1 + a[1] * 7.7) - hash(b[0] * 3.1 + b[1] * 7.7));
+  TARGETS = pts;
+  return true;
+})();
+window.render = render;
+window.DUR = DUR;
+</script>
+</body>
+</html>
