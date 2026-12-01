@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monzi — The Ponzi of Montra</title>
+<style>
+  @font-face { font-family: 'Sans'; src: url(data:font/ttf;base64,__SANS_REG__) format('truetype'); font-weight: 400 500; }
+  @font-face { font-family: 'Sans'; src: url(data:font/ttf;base64,__SANS_BOLD__) format('truetype'); font-weight: 600 800; }
+  @font-face { font-family: 'Serif'; src: url(data:font/woff2;base64,__SERIF__) format('woff2'); font-style: normal; font-weight: 400; }
+  @font-face { font-family: 'Serif'; src: url(data:font/woff2;base64,__SERIF_IT__) format('woff2'); font-style: italic; font-weight: 400; }
+  html, body { margin: 0; height: 100%; background: #14130f; overflow: hidden; }
+  body { display: grid; place-items: center; font-family: 'Sans', system-ui, sans-serif; }
+  #stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #ui { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 5%; transition: opacity .2s; }
+  #ui.hide { opacity: 0; pointer-events: none; }
+  button { font: 600 clamp(11px, 1.6vh, 16px)/1 'Sans', system-ui, sans-serif; letter-spacing: .12em; color: #f5ecdc; cursor: pointer;
+           padding: 1.1em 1.8em; border-radius: 999px; border: 0; background: #173b2b; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c" width="1920" height="1080"></canvas>
+  <div id="ui"><button id="play" type="button">PLAY</button></div>
+</div>
+<script>
+const DUR = 15, W = 1920, H = 1080;
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let PLATE, EMBLEM, BFLY, GRAIN, BLUR, COIN;
+
+// ------------------------------------------------------------------ helpers
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, u) => a + (b - a) * u;
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const ease = u => u < .5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;      // in-out cubic
+const easeOut = u => 1 - Math.pow(1 - u, 3);
+const sine = u => .5 - .5 * Math.cos(Math.PI * clamp(u));
+const hash = n => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
+const INK = '#163a29', INK2 = '#2b4a39', GOLD = '#b8893a', GOLD_HI = '#e9c77c', CREAM = '#f3e9d8';
+const SERIF = 'Serif', SANS = 'Sans';
+function font(px, { it = false, sans = false, w = 400, ls = 0 } = {}) {
+  ctx.font = `${it ? 'italic ' : ''}${sans ? w : 400} ${px}px ${sans ? SANS : SERIF}`;
+  ctx.letterSpacing = ls + 'px';
+}
+
+// ------------------------------------------------------------------ the plate (cleaned banner, sky extended; units = plate px, image stored at 2x)
+const PW = 2172, PH = 1024;
+const WATER = 942;                         // plate y where the reflecting pool starts
+function drawPlate(cam, t, alpha = 1) {
+  const { cx, cy, s } = cam, w = W / s, h = H / s, x0 = cx - w / 2, y0 = cy - h / 2;
+  ctx.save(); ctx.globalAlpha = alpha;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(PLATE, x0 * 2, y0 * 2, w * 2, h * 2, 0, 0, W, H);
+  // reflecting pool: a gentle horizontal ripple, deeper rows move more
+  const wy = (WATER - cy) * s + H / 2;
+  if (wy < H) {
+    const step = 3;
+    for (let y = Math.max(0, Math.floor(wy)); y < H; y += step) {
+      const py = cy + (y - H / 2) / s, d = clamp((py - WATER) / 80);
+      const dx = (Math.sin(py * 0.55 + t * 1.9) * 1.6 + Math.sin(py * 0.21 - t * 1.1) * 1.2) * d * s;
+      ctx.drawImage(PLATE, x0 * 2, py * 2, w * 2, (step / s) * 2, dx, y, W, step);
+    }
+  }
+  ctx.restore();
+}
+const toPlate = (cam) => ctx.setTransform(cam.s, 0, 0, cam.s, W / 2 - cam.cx * cam.s, H / 2 - cam.cy * cam.s);
+
+// pyramid geometry (plate px)
+const APEX = [1097, 410], BFLY_C = [1092, 742];
+const SEAM_U = [[955, 595], [1243, 595]], SEAM_M = [[863, 751], [1313, 751]], BASE = [[776, 897], [1400, 897]];
+const EDGE_L = [[776, 897], [863, 751], [955, 595], [1097, 410]], EDGE_R = [[1400, 897], [1313, 751], [1243, 595], [1097, 410]];
+
+// ------------------------------------------------------------------ atmosphere
+function atmosphere(t, k = 1) {
+  ctx.save();
+  // warm sun haze drifting across the upper right
+  const sx = 1500 + Math.sin(t * 0.25) * 80, g = ctx.createRadialGradient(sx, 120, 0, sx, 120, 900);
+  g.addColorStop(0, `rgba(255,236,196,${0.22 * k})`); g.addColorStop(1, 'rgba(255,236,196,0)');
+  ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // low mist drifting over the hills
+  ctx.globalCompositeOperation = 'source-over';
+  for (let i = 0; i < 3; i++) {
+    const x = ((t * (14 + i * 6) + i * 700) % 2600) - 340, y = 640 + i * 40;
+    const m = ctx.createRadialGradient(x, y, 0, x, y, 520);
+    m.addColorStop(0, `rgba(250,243,230,${0.16 * k})`); m.addColorStop(1, 'rgba(250,243,230,0)');
+    ctx.setTransform(1, 0, 0, 0.28, 0, y * 0.72); ctx.fillStyle = m; ctx.fillRect(x - 520, y - 520, 1040, 1040);
+  }
+  ctx.restore();
+}
+function finish(t) {
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // vignette
+  const v = ctx.createRadialGradient(W / 2, H * 0.48, H * 0.45, W / 2, H * 0.5, H * 1.05);
+  v.addColorStop(0, 'rgba(40,30,15,0)'); v.addColorStop(1, 'rgba(40,30,15,0.32)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  // film grain
+  const f = Math.floor(t * 24), ox = Math.floor(hash(f) * 256), oy = Math.floor(hash(f + 9) * 256);
+  ctx.globalAlpha = 0.05; ctx.globalCompositeOperation = 'overlay';
+  ctx.fillStyle = ctx.createPattern(GRAIN, 'repeat'); ctx.translate(-ox, -oy); ctx.fillRect(0, 0, W + 256, H + 256);
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ typography: word-by-word fade, rise and focus
+function words(str, x, y, t, t0, opt = {}) {
+  const { px = 96, it = true, color = INK, out = 99, align = 'left', stagger = 0.09, sans = false, w = 400, ls = 0 } = opt;
+  font(px, { it, sans, w, ls });
+  const parts = str.split(' '), space = ctx.measureText(' ').width;
+  const widths = parts.map(p => ctx.measureText(p).width), total = widths.reduce((a, b) => a + b, 0) + space * (parts.length - 1);
+  let cx = align === 'center' ? x - total / 2 : align === 'right' ? x - total : x;
+  const fo = 1 - P(t, out, out + 0.45);
+  parts.forEach((p, i) => {
+    const u = P(t, t0 + i * stagger, t0 + i * stagger + 0.9), e = easeOut(u);
+    const a = e * fo; if (a > 0.002) {
+      ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      font(px, { it, sans, w, ls });
+      const b = (1 - e) * 10 + (1 - fo) * 6; if (b > 0.3) ctx.filter = `blur(${b.toFixed(1)}px)`;
+      ctx.fillText(p, cx, y + (1 - e) * 22 - (1 - fo) * 10);
+      ctx.restore();
+    }
+    cx += widths[i] + space;
+  });
+  return total;
+}
+function eyebrow(str, x, y, t, t0, out, align = 'left') {
+  const a = easeOut(P(t, t0, t0 + 0.8)) * (1 - P(t, out, out + 0.4)); if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha = a; font(20, { sans: true, w: 600, ls: 7 }); ctx.fillStyle = GOLD; ctx.textAlign = align;
+  ctx.fillText(str, x + (align === 'left' ? 78 : 0), y);
+  if (align === 'left') { ctx.fillStyle = GOLD; ctx.fillRect(x, y - 7, 56 * easeOut(P(t, t0, t0 + 1)), 1.5); }
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ golden energy through the layers
+function polyLen(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return L; }
+function pointAt(pts, d) {
+  for (let i = 1; i < pts.length; i++) {
+    const l = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (d <= l) { const u = d / l; return [lerp(pts[i - 1][0], pts[i][0], u), lerp(pts[i - 1][1], pts[i][1], u)]; }
+    d -= l;
+  }
+  return pts[pts.length - 1];
+}
+function strokePts(pts) { ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); }
+function pulse(pts, head, len, a, lw) {          // a soft light travelling along a path
+  const L = polyLen(pts); if (head <= 0) return;
+  const N = 14;
+  for (let i = 0; i < N; i++) {
+    const d0 = clamp(head - len * (i + 1) / N, 0, L), d1 = clamp(head - len * i / N, 0, L); if (d1 <= d0) continue;
+    const p0 = pointAt(pts, d0), p1 = pointAt(pts, d1);
+    ctx.globalAlpha = a * (1 - i / N);
+    ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.stroke();
+  }
+}
+function energy(t, cam, k) {                     // k = scene presence 0..1
+  if (k <= 0) return;
+  ctx.save(); toPlate(cam);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const base = P(t, 3.2, 5.0);
+  // the layers' seams warm up and hold a faint gold line
+  ctx.globalCompositeOperation = 'screen';
+  ctx.strokeStyle = `rgba(236,188,100,${0.85 * base * k})`; ctx.shadowColor = 'rgba(235,175,80,.9)'; ctx.shadowBlur = 16 * cam.s;
+  ctx.lineWidth = 3; [SEAM_U, SEAM_M].forEach(strokePts); [SEAM_U, SEAM_M].forEach(strokePts);
+  ctx.lineWidth = 2; ctx.strokeStyle = `rgba(236,188,100,${0.6 * base * k})`; [EDGE_L, EDGE_R].forEach(strokePts);
+  // light rising: up both edges, then inward along each seam toward the core
+  ctx.strokeStyle = 'rgba(255,224,160,1)'; ctx.shadowBlur = 18 * cam.s;
+  const Le = polyLen(EDGE_L);
+  for (let n = 0; n < 4; n++) {
+    const s0 = 3.25 + n * 0.62, h = (t - s0) * 260;
+    if (h > 0 && h < Le + 140) { for (let q = 0; q < 2; q++) { pulse(EDGE_L, h, 160, k, 4); pulse(EDGE_R, h, 160, k, 4); } }
+    [[SEAM_M, 0.35], [SEAM_U, 0.8]].forEach(([seam, dl]) => {
+      const mid = [(seam[0][0] + seam[1][0]) / 2, seam[0][1]];
+      const hh = (t - s0 - dl) * 240;
+      if (hh > 0 && hh < 400) { for (let q = 0; q < 2; q++) { pulse([seam[0], mid], hh, 130, k, 3.6); pulse([seam[1], mid], hh, 130, k, 3.6); } }
+    });
+  }
+  ctx.restore();
+  // the reward pool: a warm glow gathering at the apex and in the carved butterfly
+  const gl = sine(P(t, 3.6, 5.8)) * k, br = 0.5 + 0.5 * Math.sin(t * 2.4);
+  ctx.save(); toPlate(cam); ctx.globalCompositeOperation = 'screen';
+  let g = ctx.createRadialGradient(APEX[0], APEX[1] + 10, 0, APEX[0], APEX[1] + 10, 90);
+  g.addColorStop(0, `rgba(255,214,140,${(0.5 + 0.15 * br) * gl})`); g.addColorStop(1, 'rgba(255,214,140,0)');
+  ctx.fillStyle = g; ctx.fillRect(APEX[0] - 90, APEX[1] - 80, 180, 180);
+  g = ctx.createRadialGradient(BFLY_C[0], BFLY_C[1], 0, BFLY_C[0], BFLY_C[1], 220);
+  g.addColorStop(0, `rgba(250,205,130,${0.28 * gl})`); g.addColorStop(1, 'rgba(250,205,130,0)');
+  ctx.fillStyle = g; ctx.fillRect(BFLY_C[0] - 220, BFLY_C[1] - 220, 440, 440);
+  ctx.restore();
+  // fine gold dust drifting up the face
+  ctx.save(); toPlate(cam); ctx.globalCompositeOperation = 'screen';
+  for (let i = 0; i < 46; i++) {
+    const life = 2.4, ph = hash(i) * life, u = ((t - 3 + ph) % life) / life; if (t < 3 + (life - ph) * 0 && t - 3 + ph < 0) continue;
+    const y = lerp(890, 450, u), half = (y - 410) * 0.62, x = 1097 + (hash(i + 3) * 2 - 1) * half * 0.9 + Math.sin(t * 1.3 + i) * 6;
+    const a = Math.sin(Math.PI * u) * 0.95 * k * base;
+    ctx.fillStyle = `rgba(255,222,150,${a})`; ctx.beginPath(); ctx.arc(x, y, 1.4 + hash(i + 7) * 1.6, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ MONTRA tokens
+function makeCoin() {
+  const R = 160, c = document.createElement('canvas'); c.width = c.height = R * 2 + 8;
+  const g = c.getContext('2d'), o = R + 4;
+  let gr = g.createRadialGradient(o - R * .35, o - R * .4, R * .1, o, o, R);
+  gr.addColorStop(0, '#f8e2a6'); gr.addColorStop(.55, '#d4a54e'); gr.addColorStop(1, '#8c6322');
+  g.fillStyle = gr; g.beginPath(); g.arc(o, o, R, 0, Math.PI * 2); g.fill();
+  // rim
+  g.lineWidth = R * .07; let lg = g.createLinearGradient(0, 0, 0, o * 2); lg.addColorStop(0, '#fbe9bb'); lg.addColorStop(.5, '#a7782d'); lg.addColorStop(1, '#f0d088');
+  g.strokeStyle = lg; g.beginPath(); g.arc(o, o, R * .955, 0, Math.PI * 2); g.stroke();
+  g.lineWidth = R * .018; g.strokeStyle = 'rgba(110,75,20,.6)'; g.beginPath(); g.arc(o, o, R * .84, 0, Math.PI * 2); g.stroke();
+  // carved butterfly, struck into the gold
+  g.save(); g.beginPath(); g.arc(o, o, R * .82, 0, Math.PI * 2); g.clip();
+  g.globalCompositeOperation = 'multiply'; const bw = R * 1.5, bh = bw * BFLY.height / BFLY.width;
+  g.drawImage(BFLY, o - bw / 2, o - bh / 2 + R * .04, bw, bh);
+  g.globalCompositeOperation = 'soft-light'; g.drawImage(BFLY, o - bw / 2, o - bh / 2 + R * .04, bw, bh);
+  g.restore();
+  g.globalCompositeOperation = 'screen'; gr = g.createRadialGradient(o - R * .4, o - R * .5, 0, o - R * .4, o - R * .5, R * .9);
+  gr.addColorStop(0, 'rgba(255,245,210,.55)'); gr.addColorStop(1, 'rgba(255,245,210,0)'); g.fillStyle = gr; g.beginPath(); g.arc(o, o, R, 0, Math.PI * 2); g.fill();
+  return c;
+}
+function coin(x, y, r, spin, a) {
+  const sx = Math.max(0.18, Math.abs(Math.cos(spin)));
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y);
+  // edge thickness when turned
+  ctx.fillStyle = '#7d5619'; ctx.beginPath(); ctx.ellipse(r * 0.09 * Math.sign(Math.sin(spin)) * (1 - sx), 0, r * sx, r, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowColor = 'rgba(90,60,15,.35)'; ctx.shadowBlur = r * 0.5; ctx.shadowOffsetY = r * 0.18;
+  ctx.scale(sx, 1); ctx.drawImage(COIN, -r * 1.025, -r * 1.025, r * 2.05, r * 2.05);
+  ctx.shadowColor = 'transparent';
+  // travelling sheen
+  const sh = ((spin * 0.5) % 1 + 1) % 1;
+  ctx.globalCompositeOperation = 'screen'; ctx.beginPath(); ctx.arc(0, 0, r * .97, 0, Math.PI * 2); ctx.clip();
+  const lg = ctx.createLinearGradient(-r, -r, r, r); const p = lerp(-0.3, 1.3, sh);
+  lg.addColorStop(clamp(p - .15), 'rgba(255,248,220,0)'); lg.addColorStop(clamp(p), 'rgba(255,248,220,.5)'); lg.addColorStop(clamp(p + .15), 'rgba(255,248,220,0)');
+  ctx.fillStyle = lg; ctx.fillRect(-r, -r, r * 2, r * 2);
+  ctx.restore();
+}
+// each token: launch time, direction (screen), travel, size
+const TOKENS = [
+  [6.30, -0.30, 760, 48], [6.42, 2.80, 700, 42], [6.55, 0.35, 820, 60], [6.66, 2.45, 620, 52], [6.80, -0.85, 600, 40],
+  [6.92, 0.95, 700, 68], [7.05, 2.95, 760, 46], [7.18, -0.05, 900, 54], [7.32, 2.15, 560, 62], [7.45, 0.62, 820, 44],
+  [7.58, -0.55, 760, 50], [7.72, 2.65, 660, 40], [7.86, 1.25, 560, 72], [8.0, 0.15, 860, 42], [8.1, -1.15, 520, 38], [8.2, 1.85, 520, 58],
+];
+function tokens(t, cam, k) {
+  if (k <= 0) return;
+  const o = [(BFLY_C[0] - cam.cx) * cam.s + W / 2, (BFLY_C[1] - cam.cy) * cam.s + H / 2];
+  // the pyramid's core glows as tokens are released
+  ctx.save(); ctx.globalCompositeOperation = 'screen';
+  const gl = sine(P(t, 6.0, 6.6)) * (1 - P(t, 8.6, 9.2)) * k;
+  const g = ctx.createRadialGradient(o[0], o[1], 0, o[0], o[1], 300);
+  g.addColorStop(0, `rgba(255,215,140,${0.45 * gl})`); g.addColorStop(1, 'rgba(255,215,140,0)');
+  ctx.fillStyle = g; ctx.fillRect(o[0] - 300, o[1] - 300, 600, 600); ctx.restore();
+  TOKENS.forEach(([t0, ang, dist, r], i) => {
+    const u = (t - t0) / 2.4; if (u <= 0 || u >= 1) return;
+    const e = easeOut(u), d = dist * e, bend = Math.sin(u * Math.PI) * 60 * (i % 2 ? 1 : -1);
+    const x = o[0] + Math.cos(ang) * d - Math.sin(ang) * bend, y = o[1] + Math.sin(ang) * d + Math.cos(ang) * bend - e * 40;
+    const rr = r * lerp(0.25, 1, easeOut(P(u, 0, 0.5)));
+    const a = P(u, 0, 0.12) * (1 - P(u, 0.78, 1)) * k;
+    // faint trail
+    for (let j = 1; j <= 4; j++) {
+      const uu = Math.max(0, u - j * 0.025), ee = easeOut(uu), dd = dist * ee, bb = Math.sin(uu * Math.PI) * 60 * (i % 2 ? 1 : -1);
+      const tx = o[0] + Math.cos(ang) * dd - Math.sin(ang) * bb, ty = o[1] + Math.sin(ang) * dd + Math.cos(ang) * bb - ee * 40;
+      ctx.save(); ctx.globalCompositeOperation = 'screen'; ctx.fillStyle = `rgba(255,220,150,${0.12 * a * (1 - j / 5)})`;
+      ctx.beginPath(); ctx.arc(tx, ty, rr * 0.8, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    }
+    coin(x, y, rr, t * 2.2 + i * 1.7, a);
+  });
+}
+
+// ------------------------------------------------------------------ cameras (plate px; s = screen px per plate px)
+const CAMS = {
+  s1: t => { const u = ease(P(t, 0, 3.4)); return { cx: 1095, cy: lerp(420, 545, u), s: lerp(1.42, 1.16, u) }; },
+  s2: t => { const u = P(t, 2.9, 6.4); return { cx: lerp(1090, 1080, u), cy: lerp(575, 565, u), s: lerp(2.12, 2.3, u) }; },
+  s3: t => { const u = P(t, 5.9, 9.4); return { cx: lerp(1105, 1095, u), cy: lerp(640, 628, u), s: lerp(1.5, 1.42, u) }; },
+  s5: t => { const u = easeOut(P(t, 11.8, 15)); return { cx: 1095, cy: lerp(520, 512, u), s: lerp(1.2, 1.056, u) }; },
+};
+
+// ------------------------------------------------------------------ scenes
+function scene1(t, a) {
+  const cam = CAMS.s1(t); drawPlate(cam, t, a); ctx.save(); ctx.globalAlpha = a; atmosphere(t); ctx.restore();
+  // dawn: the frame warms in from a pale haze
+  const hz = 1 - sine(P(t, 0, 1.8));
+  if (hz > 0) { ctx.fillStyle = `rgba(246,238,224,${0.92 * hz * a})`; ctx.fillRect(0, 0, W, H); }
+  // the crescent catches the first light
+  const cr = sine(P(t, 0.8, 2.4)) * a;
+  ctx.save(); toPlate(cam); ctx.globalCompositeOperation = 'screen';
+  const g = ctx.createRadialGradient(1095, 355, 0, 1095, 355, 70); g.addColorStop(0, `rgba(255,220,150,${0.5 * cr})`); g.addColorStop(1, 'rgba(255,220,150,0)');
+  ctx.fillStyle = g; ctx.fillRect(1020, 280, 150, 150); ctx.restore();
+  ctx.save(); ctx.globalAlpha = a;
+  eyebrow('MONZI', 960, 128, t, 0.6, 2.55, 'center');
+  words('The Ponzi of Montra.', 960, 228, t, 0.75, { px: 104, align: 'center', out: 2.55 });
+  ctx.restore();
+}
+function scene2(t, a) {
+  const cam = CAMS.s2(t); drawPlate(cam, t, a);
+  ctx.save(); ctx.globalAlpha = a; atmosphere(t, 0.6); energy(t, cam, 1); ctx.restore();
+  ctx.save(); ctx.globalAlpha = a;
+  eyebrow('TRADING ACTIVITY', 120, 196, t, 3.35, 5.55);
+  words('Powered', 120, 300, t, 3.5, { px: 110, out: 5.55 });
+  words('by volume.', 120, 410, t, 3.75, { px: 110, out: 5.6, color: INK2 });
+  ctx.restore();
+}
+function scene3(t, a) {
+  const cam = CAMS.s3(t); drawPlate(cam, t, a);
+  ctx.save(); ctx.globalAlpha = a; atmosphere(t, 0.8); energy(t, cam, 0.45 * (1 - P(t, 7.5, 8.5))); tokens(t, cam, 1); ctx.restore();
+  ctx.save(); ctx.globalAlpha = a;
+  eyebrow('DISTRIBUTED TO HOLDERS', 120, 236, t, 6.4, 8.55);
+  words('Earn', 120, 340, t, 6.55, { px: 120, out: 8.55 });
+  words('$MONTRA.', 120, 455, t, 6.8, { px: 108, out: 8.6, it: false });
+  ctx.restore();
+}
+function scene4(t, a) {
+  // warm parchment with the landscape softly behind
+  ctx.save(); ctx.globalAlpha = a;
+  const u = P(t, 8.8, 12.4);
+  ctx.drawImage(BLUR, lerp(-30, -60, u), lerp(-20, -36, u), W * lerp(1.04, 1.07, u), H * lerp(1.04, 1.07, u));
+  ctx.fillStyle = 'rgba(244,236,221,.78)'; ctx.fillRect(0, 0, W, H);
+  atmosphere(t, 0.5);
+  const cx = 1330, cy = 540, R = 318;
+  // the dial
+  const ap = easeOut(P(t, 9.15, 10.0));
+  ctx.save(); ctx.translate(cx, cy);
+  ctx.globalAlpha = a * ap;
+  ctx.strokeStyle = 'rgba(22,58,41,.22)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 0, R + 34, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(22,58,41,.08)'; ctx.stroke();
+  for (let i = 0; i < 60; i++) {
+    const th = -Math.PI / 2 + i / 60 * Math.PI * 2, big = i % 5 === 0, l = big ? 18 : 8, rr = R + 14;
+    const tp = P(ap, i / 60 * 0.7, i / 60 * 0.7 + 0.3); if (tp <= 0) continue;
+    ctx.globalAlpha = a * tp * (big ? 0.7 : 0.35); ctx.strokeStyle = INK; ctx.lineWidth = big ? 2 : 1.2;
+    ctx.beginPath(); ctx.moveTo(Math.cos(th) * rr, Math.sin(th) * rr); ctx.lineTo(Math.cos(th) * (rr + l), Math.sin(th) * (rr + l)); ctx.stroke();
+  }
+  // five-minute marks, I–V
+  ctx.globalAlpha = a * P(t, 9.6, 10.2); font(22, { sans: true, w: 600, ls: 3 }); ctx.fillStyle = GOLD; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ['V', 'IV', 'III', 'II', 'I'].forEach((n, i) => { const th = -Math.PI / 2 + i / 5 * Math.PI * 2; ctx.fillText(n, Math.cos(th) * (R + 62), Math.sin(th) * (R + 62)); });
+  ctx.restore();
+  // countdown value: a time-lapse of five minutes, then the drop, then it resets
+  const run = ease(P(t, 9.5, 11.35)), secs = t < 11.75 ? Math.round(300 * (1 - run)) : 300;
+  const prog = t < 11.75 ? run : 0, drop = P(t, 11.35, 12.3);
+  ctx.save(); ctx.translate(cx, cy); ctx.globalAlpha = a * ap * (t < 11.75 ? 1 : P(t, 11.75, 12.1));
+  ctx.lineCap = 'round'; ctx.strokeStyle = GOLD; ctx.lineWidth = 5;
+  if (prog > 0.002) { ctx.beginPath(); ctx.arc(0, 0, R, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2); ctx.stroke();
+    const th = -Math.PI / 2 + prog * Math.PI * 2; ctx.fillStyle = GOLD_HI; ctx.shadowColor = 'rgba(200,150,60,.7)'; ctx.shadowBlur = 16;
+    ctx.beginPath(); ctx.arc(Math.cos(th) * R, Math.sin(th) * R, 8, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+  // the emblem
+  const ea = easeOut(P(t, 9.05, 9.9)), ew = 470, eh = ew * EMBLEM.height / EMBLEM.width;
+  ctx.save(); ctx.globalAlpha = a * ea; ctx.translate(cx, cy + 18 + (1 - ea) * 20);
+  ctx.shadowColor = 'rgba(70,50,20,.35)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 24;
+  ctx.drawImage(EMBLEM, -ew / 2, -eh / 2 - 30, ew, eh); ctx.restore();
+  // at zero, a warm pulse and a quiet ring
+  if (drop > 0 && drop < 1) {
+    ctx.save(); ctx.translate(cx, cy); ctx.globalCompositeOperation = 'screen';
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, R); g.addColorStop(0, `rgba(255,210,130,${0.5 * Math.sin(Math.PI * drop) * a})`); g.addColorStop(1, 'rgba(255,210,130,0)');
+    ctx.fillStyle = g; ctx.fillRect(-R, -R, R * 2, R * 2);
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = a * (1 - drop) * 0.7; ctx.strokeStyle = GOLD; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(0, 0, R + easeOut(drop) * 140, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+  // left column
+  eyebrow('NEXT AIRDROP', 120, 300, t, 9.2, 11.75);
+  const da = easeOut(P(t, 9.3, 10.0));
+  ctx.save(); ctx.globalAlpha = da; font(176, {}); ctx.fillStyle = INK; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'center';
+  const str = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`, cell = 104;
+  [...str].forEach((ch, i) => ctx.fillText(ch, 120 + cell * 0.5 + i * cell - (i > 2 ? cell * 0.42 : 0) - (i === 2 ? cell * 0.21 : 0), 480 + (1 - da) * 18));
+  ctx.restore();
+  ctx.fillStyle = 'rgba(184,137,58,.5)'; ctx.fillRect(120, 540, 470 * easeOut(P(t, 9.5, 10.4)), 1.5);
+  words('Airdrops targeted', 120, 640, t, 9.55, { px: 76, out: 99 });
+  words('every 5 minutes.', 120, 730, t, 9.8, { px: 76, out: 99, color: INK2 });
+  ctx.restore();
+}
+function scene5(t, a) {
+  const cam = CAMS.s5(t); drawPlate(cam, t, a); ctx.save(); ctx.globalAlpha = a; atmosphere(t); ctx.restore();
+  ctx.save(); ctx.globalAlpha = a;
+  // crescent glow returns
+  ctx.save(); toPlate(cam); ctx.globalCompositeOperation = 'screen';
+  const g = ctx.createRadialGradient(1095, 355, 0, 1095, 355, 80); g.addColorStop(0, `rgba(255,220,150,${0.4 * a})`); g.addColorStop(1, 'rgba(255,220,150,0)');
+  ctx.fillStyle = g; ctx.fillRect(1010, 270, 170, 170); ctx.restore();
+  // wordmark, left
+  const wa = easeOut(P(t, 12.35, 13.6));
+  ctx.save(); ctx.globalAlpha = wa; font(212, {}); ctx.fillStyle = INK; ctx.textAlign = 'left';
+  ctx.letterSpacing = lerp(14, -2, wa) + 'px'; if (wa < 0.98) ctx.filter = `blur(${((1 - wa) * 10).toFixed(1)}px)`;
+  ctx.fillText('monzi.', 150, 520 + (1 - wa) * 16); ctx.restore();
+  // divider and tagline, right
+  const dv = easeOut(P(t, 12.9, 13.8));
+  ctx.fillStyle = 'rgba(22,58,41,.55)'; ctx.fillRect(1248, 468 - 118 * dv, 2, 236 * dv);
+  words('Hold $MONZI.', 1290, 432, t, 13.05, { px: 78 });
+  words('Earn $MONTRA.', 1290, 518, t, 13.3, { px: 78 });
+  const ua = easeOut(P(t, 13.7, 14.4));
+  ctx.save(); ctx.globalAlpha = ua; font(22, { sans: true, w: 600, ls: 4 }); ctx.fillStyle = GOLD; ctx.textAlign = 'left';
+  ctx.fillText('MONZI-ONE.VERCEL.APP', 1293, 580 + (1 - ua) * 8); ctx.restore();
+  ctx.restore();
+}
+
+// dissolve windows: [start, end]
+const X12 = [2.85, 3.4], X23 = [5.85, 6.4], X34 = [8.8, 9.35], X45 = [11.8, 12.4];
+function render(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none';
+  ctx.fillStyle = CREAM; ctx.fillRect(0, 0, W, H);
+  const mix = (w) => sine(P(t, w[0], w[1]));
+  if (t < X12[1]) scene1(t, 1);
+  if (t > X12[0] && t < X23[1]) scene2(t, t < X12[1] ? mix(X12) : 1);
+  if (t > X23[0] && t < X34[1]) scene3(t, t < X23[1] ? mix(X23) : 1);
+  if (t > X34[0] && t < X45[1]) scene4(t, t < X34[1] ? mix(X34) : 1);
+  if (t > X45[0]) scene5(t, t < X45[1] ? mix(X45) : 1);
+  finish(t);
+}
+
+// ------------------------------------------------------------------ score: atmospheric orchestral bass, slow build (no vocals, no piano)
+const midi = n => 440 * Math.pow(2, (n - 69) / 12);
+function buildAudio(ac, out, T) {
+  const master = ac.createGain(); master.gain.value = 0.9; master.connect(out);
+  // hall reverb
+  const len = ac.sampleRate * 4.2, ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let s = 7 + c; for (let i = 0; i < len; i++) { s = (s * 16807) % 2147483647; d[i] = ((s / 2147483647) * 2 - 1) * Math.pow(1 - i / len, 3.2); } }
+  const verb = ac.createConvolver(); verb.buffer = ir; const vg = ac.createGain(); vg.gain.value = 0.55; verb.connect(vg); vg.connect(master);
+  const dry = ac.createGain(); dry.gain.value = 0.8; dry.connect(master);
+  const bus = (wet) => { const g = ac.createGain(); g.connect(dry); const s = ac.createGain(); s.gain.value = wet; g.connect(s); s.connect(verb); return g; };
+  const strings = bus(0.7), perc = bus(0.5), brass = bus(0.6);
+  const noise = (() => { const b = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = b.getChannelData(0); let s = 3; for (let i = 0; i < d.length; i++) { s = (s * 16807) % 2147483647; d[i] = (s / 2147483647) * 2 - 1; } return b; })();
+
+  // bowed low strings: detuned saws, slow bow, warm filter
+  function bow(n, t0, dur, g, { att = 1.2, bright = 900, dest = strings, rel = 1.4, sw = 0 } = {}) {
+    const f = midi(n), env = ac.createGain(), lp = ac.createBiquadFilter();
+    lp.type = 'lowpass'; lp.Q.value = 0.6; lp.frequency.setValueAtTime(bright * 0.4, T + t0); lp.frequency.linearRampToValueAtTime(bright * (1 + sw), T + t0 + dur);
+    env.gain.setValueAtTime(0.0001, T + t0); env.gain.linearRampToValueAtTime(g, T + t0 + att);
+    env.gain.setValueAtTime(g, T + t0 + dur); env.gain.exponentialRampToValueAtTime(0.0001, T + t0 + dur + rel);
+    lp.connect(env); env.connect(dest);
+    const vib = ac.createOscillator(), vd = ac.createGain(); vib.frequency.value = 4.6; vd.gain.value = f * 0.004; vib.connect(vd);
+    [-9, -3, 4, 10].forEach((ct, i) => {
+      const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f * Math.pow(2, ct / 1200); vd.connect(o.frequency);
+      const pg = ac.createGain(); pg.gain.value = 0.25; o.connect(pg); pg.connect(lp); o.start(T + t0); o.stop(T + t0 + dur + rel + 0.1);
+    });
+    vib.start(T + t0); vib.stop(T + t0 + dur + rel + 0.1);
+  }
+  function sub(n, t0, dur, g) {
+    const o = ac.createOscillator(), e = ac.createGain(); o.type = 'sine'; o.frequency.value = midi(n);
+    e.gain.setValueAtTime(0.0001, T + t0); e.gain.linearRampToValueAtTime(g, T + t0 + 1.5); e.gain.setValueAtTime(g, T + t0 + dur); e.gain.exponentialRampToValueAtTime(0.0001, T + t0 + dur + 1.5);
+    o.connect(e); e.connect(dry); o.start(T + t0); o.stop(T + t0 + dur + 1.6);
+  }
+  function timp(t0, g, n = 38) {
+    const o = ac.createOscillator(), e = ac.createGain(); o.type = 'sine';
+    o.frequency.setValueAtTime(midi(n) * 1.5, T + t0); o.frequency.exponentialRampToValueAtTime(midi(n), T + t0 + 0.08);
+    e.gain.setValueAtTime(0.0001, T + t0); e.gain.linearRampToValueAtTime(g, T + t0 + 0.006); e.gain.exponentialRampToValueAtTime(0.0001, T + t0 + 1.8);
+    o.connect(e); e.connect(perc); o.start(T + t0); o.stop(T + t0 + 1.9);
+    const s = ac.createBufferSource(), bp = ac.createBiquadFilter(), ne = ac.createGain(); s.buffer = noise; bp.type = 'lowpass'; bp.frequency.value = 600;
+    ne.gain.setValueAtTime(g * 0.5, T + t0); ne.gain.exponentialRampToValueAtTime(0.0001, T + t0 + 0.25);
+    s.connect(bp); bp.connect(ne); ne.connect(perc); s.start(T + t0); s.stop(T + t0 + 0.3);
+  }
+  function swell(t0, dur, g) {         // rising air / cymbal swell into a downbeat
+    const s = ac.createBufferSource(), hp = ac.createBiquadFilter(), e = ac.createGain(); s.buffer = noise; s.loop = true;
+    hp.type = 'bandpass'; hp.Q.value = 0.7; hp.frequency.setValueAtTime(800, T + t0); hp.frequency.exponentialRampToValueAtTime(6000, T + t0 + dur);
+    e.gain.setValueAtTime(0.0001, T + t0); e.gain.exponentialRampToValueAtTime(g, T + t0 + dur); e.gain.linearRampToValueAtTime(0.0001, T + t0 + dur + 0.05);
+    s.connect(hp); hp.connect(e); e.connect(perc); s.start(T + t0); s.stop(T + t0 + dur + 0.1);
+  }
+  function brassChord(ns, t0, dur, g) {
+    ns.forEach(n => {
+      const e = ac.createGain(), lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 1;
+      lp.frequency.setValueAtTime(250, T + t0); lp.frequency.linearRampToValueAtTime(1400, T + t0 + 0.5); lp.frequency.linearRampToValueAtTime(700, T + t0 + dur);
+      e.gain.setValueAtTime(0.0001, T + t0); e.gain.linearRampToValueAtTime(g, T + t0 + 0.25); e.gain.setValueAtTime(g * 0.8, T + t0 + dur * 0.6); e.gain.exponentialRampToValueAtTime(0.0001, T + t0 + dur + 1.2);
+      lp.connect(e); e.connect(brass);
+      [0, 6].forEach(ct => { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = midi(n) * Math.pow(2, ct / 1200); o.connect(lp); o.start(T + t0); o.stop(T + t0 + dur + 1.3); });
+    });
+  }
+  function tick(t0, g) {
+    const s = ac.createBufferSource(), bp = ac.createBiquadFilter(), e = ac.createGain(); s.buffer = noise; bp.type = 'bandpass'; bp.frequency.value = 2600; bp.Q.value = 6;
+    e.gain.setValueAtTime(g, T + t0); e.gain.exponentialRampToValueAtTime(0.0001, T + t0 + 0.05); s.connect(bp); bp.connect(e); e.connect(perc); s.start(T + t0); s.stop(T + t0 + 0.06);
+  }
+
+  // D minor. Low drone from the first frame.
+  sub(26, 0, 11.9, 0.32);                                    // D1
+  bow(38, 0.0, 3.0, 0.12, { att: 2.2, bright: 500 });        // D2
+  bow(45, 0.6, 2.4, 0.07, { att: 1.8, bright: 600 });        // A2
+  // volume: the bass begins to move (Bb), pulses start
+  bow(34, 3.0, 3.0, 0.13, { att: 0.8, bright: 650 });        // Bb1
+  bow(41, 3.0, 3.0, 0.08, { att: 0.9, bright: 700 });        // F2
+  bow(50, 3.2, 2.8, 0.05, { att: 1.2, bright: 900 });        // D3
+  // ostinato: short bowed pulses that gather from 3s to the downbeat at 12s
+  const pulseNotes = [38, 38, 45, 38];
+  for (let k = 0, t0 = 3.0; t0 < 11.9; k++, t0 += 0.25) {
+    const sec = t0 < 6 ? 34 : t0 < 9 ? 31 : 33;            // follow the harmony: Bb, G, A
+    const n = k % 4 === 2 ? sec + 7 : sec + 12;
+    const gg = 0.015 + 0.05 * Math.pow(P(t0, 3, 12), 1.6);
+    bow(n, t0, 0.12, gg, { att: 0.03, bright: 900 + 1400 * P(t0, 3, 12), rel: 0.25 });
+  }
+  // tokens: G minor colour, high strings enter softly
+  bow(31, 6.0, 3.0, 0.14, { att: 0.7, bright: 700 });        // G1
+  bow(43, 6.0, 3.0, 0.08, { att: 0.8, bright: 800 });        // G2
+  bow(62, 6.3, 2.7, 0.025, { att: 1.4, bright: 2400 });      // D4
+  bow(70, 6.6, 2.4, 0.018, { att: 1.4, bright: 3000 });      // Bb4
+  // countdown: A (dominant), tension rises; quiet clock ticks with the time-lapse
+  bow(33, 9.0, 2.9, 0.15, { att: 0.6, bright: 800, sw: 0.8 });   // A1
+  bow(45, 9.0, 2.9, 0.09, { att: 0.6, bright: 900, sw: 0.8 });   // A2
+  bow(61, 9.2, 2.7, 0.03, { att: 1.2, bright: 2600, sw: 0.5 });  // C#4
+  bow(69, 9.4, 2.5, 0.022, { att: 1.2, bright: 3200, sw: 0.5 }); // A4
+  for (let i = 0; i < 8; i++) tick(9.5 + i * 0.25, 0.05 + i * 0.01);
+  // timpani: sparse at first, a roll into the downbeat
+  [0.05, 3.0, 6.0, 9.0].forEach((s, i) => timp(s, 0.35 + i * 0.08, s < 6 ? 38 : s < 9 ? 31 + 12 : 33 + 12));
+  for (let i = 0; i < 18; i++) { const s = 10.9 + i * (0.055 - i * 0.0012); timp(s, 0.08 + 0.3 * (i / 18), 45); }
+  swell(10.4, 1.6, 0.11);
+  // the downbeat: full D minor, brass and strings, then a long resolution
+  timp(12.0, 0.95, 38); timp(12.0, 0.6, 26 + 12);
+  sub(26, 12.0, 2.4, 0.42);
+  brassChord([38, 45, 50, 53, 57], 12.0, 2.3, 0.045);
+  bow(26 + 12, 12.0, 2.4, 0.18, { att: 0.05, bright: 1300, rel: 2.2 });
+  bow(45, 12.0, 2.4, 0.1, { att: 0.08, bright: 1400, rel: 2.2 });
+  bow(62, 12.05, 2.4, 0.035, { att: 0.5, bright: 2600, rel: 2.2 });
+  bow(69, 12.2, 2.3, 0.03, { att: 0.7, bright: 3000, rel: 2.2 });
+  bow(74, 12.6, 2.0, 0.02, { att: 0.9, bright: 3400, rel: 2.2 });
+  timp(13.5, 0.3, 38);
+  // tail fade
+  master.gain.setValueAtTime(0.9, T + 14.2); master.gain.linearRampToValueAtTime(0.0001, T + 15);
+}
+async function renderAudioWav() {
+  const oac = new OfflineAudioContext(2, 48000 * DUR, 48000);
+  buildAudio(oac, oac.destination, 0);
+  const buf = await oac.startRendering();
+  const n = buf.length, ch = [buf.getChannelData(0), buf.getChannelData(1)];
+  const view = new DataView(new ArrayBuffer(44 + n * 4));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); view.setUint32(4, 36 + n * 4, true); w(8, 'WAVE'); w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 2, true);
+  view.setUint32(24, 48000, true); view.setUint32(28, 48000 * 4, true); view.setUint16(32, 4, true); view.setUint16(34, 16, true); w(36, 'data'); view.setUint32(40, n * 4, true);
+  for (let i = 0, o = 44; i < n; i++) for (let c = 0; c < 2; c++, o += 2) view.setInt16(o, Math.max(-1, Math.min(1, ch[c][i])) * 32767, true);
+  let bin = ''; const bytes = new Uint8Array(view.buffer); for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// ------------------------------------------------------------------ playback
+const ui = document.getElementById('ui'), bPlay = document.getElementById('play');
+let ac = null, startAt = 0, playing = false;
+bPlay.addEventListener('click', async () => {
+  if (playing) return;
+  ac = ac || new AudioContext(); await ac.resume();
+  startAt = ac.currentTime + 0.15; buildAudio(ac, ac.destination, startAt);
+  playing = true; ui.classList.add('hide');
+  (function loop() {
+    const t = Math.max(0, ac.currentTime - startAt);
+    render(Math.min(t, DUR - 1e-4));
+    if (t >= DUR) { playing = false; ui.classList.remove('hide'); return; }
+    requestAnimationFrame(loop);
+  })();
+});
+
+const img = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+window.render = render;
+window.renderAudioWav = renderAudioWav;
+window.DUR = DUR;
+window.ready = (async () => {
+  try { await Promise.all([document.fonts.load(`400 100px ${SERIF}`), document.fonts.load(`italic 400 100px ${SERIF}`), document.fonts.load(`600 20px ${SANS}`)]); } catch (e) {}
+  [PLATE, EMBLEM, BFLY] = await Promise.all([img('data:image/jpeg;base64,__PLATE__'), img('data:image/png;base64,__EMBLEM__'), img('data:image/png;base64,__BFLY__')]);
+  GRAIN = document.createElement('canvas'); GRAIN.width = GRAIN.height = 256;
+  const gg = GRAIN.getContext('2d'), id = gg.createImageData(256, 256);
+  for (let i = 0; i < id.data.length; i += 4) { const v = Math.floor(hash(i * 0.37) * 255); id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; }
+  gg.putImageData(id, 0, 0);
+  BLUR = document.createElement('canvas'); BLUR.width = W; BLUR.height = H;
+  const bg = BLUR.getContext('2d'); bg.filter = 'blur(28px)';
+  const s = 1.056, w = W / s, h = H / s; bg.drawImage(PLATE, (1095 - w / 2) * 2, (512 - h / 2) * 2, w * 2, h * 2, -40, -40, W + 80, H + 80);
+  COIN = makeCoin();
+  return true;
+})();
+window.ready.then(() => render(14.9));
+</script>
+</body>
+</html>
