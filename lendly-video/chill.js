@@ -70,7 +70,7 @@ function wordmark(x, y, size, a = 1, align = 'left', ls) {
 }
 
 // ------------------------------------------------------------------ token coins
-let COL, MONTRA, HYPE, ICE, GRAIN;
+let COL, MONTRA, HYPE, ICE, KNTQ, GRAIN;
 const TOK = { montra: 'MONTRA', ice: 'ICE', kntq: 'KNTQ', hype: 'HYPE', lend: '$LEND', more: 'and more' };
 function coin(kind, x, y, r, t, o = {}) {
   const a = o.alpha ?? 1; if (a <= 0) return;
@@ -78,14 +78,14 @@ function coin(kind, x, y, r, t, o = {}) {
   const sq = o.spin ? Math.max(0.25, Math.abs(Math.cos(t * o.spin + (o.ph || 0)))) : 1;
   ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(sq, 1);
   ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2);
-  if (kind === 'montra' || kind === 'ice') { ctx.save(); ctx.clip(); ctx.drawImage(kind === 'ice' ? ICE : MONTRA, -r, -r, r * 2, r * 2); ctx.restore(); }
+  if (kind === 'montra' || kind === 'ice' || kind === 'kntq') { ctx.save(); ctx.clip(); ctx.drawImage(kind === 'ice' ? ICE : kind === 'kntq' ? KNTQ : MONTRA, -r, -r, r * 2, r * 2); ctx.restore(); }
   else {
     ctx.fillStyle = '#0a2f33'; ctx.fill();
     if (kind === 'hype') { const s = r * 1.25; ctx.drawImage(HYPE, -s / 2, -s / 2 * 0.95, s, s); }
     else if (kind === 'lend') { ctx.save(); mark(0, r * 0.06, r * 1.5, { glow: 0 }); ctx.restore(); }
     else { setFont(kind === 'more' ? r * 1.1 : r * 0.52, { weight: 800, ls: kind === 'more' ? 0 : -r * 0.02 }); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = C.mint; ctx.fillText(kind === 'more' ? '+' : 'KNTQ', 0, kind === 'more' ? r * 0.04 : r * 0.04); }
   }
-  ctx.lineWidth = r * 0.08; ctx.strokeStyle = kind === 'hype' || kind === 'lend' || kind === 'kntq' || kind === 'more' ? C.mint : 'rgba(250,249,244,.8)';
+  ctx.lineWidth = r * 0.08; ctx.strokeStyle = kind === 'hype' || kind === 'lend' || kind === 'more' ? C.mint : 'rgba(250,249,244,.8)';
   ctx.beginPath(); ctx.arc(0, 0, r * 0.96, 0, Math.PI * 2); ctx.stroke();
   ctx.restore();
 }
