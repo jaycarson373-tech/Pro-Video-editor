@@ -430,12 +430,8 @@ function buildAudio(ac, out, t0) {
   // soft bell moments
   const bell = (s, f, v = 0.09) => { [1, 2.76, 5.4].forEach((m, i) => { const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = f * m; const g = ac.createGain();
     g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v / (i * 2 + 1), at(s + 0.01)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + 2.2 / (i + 1))); o.connect(g); g.connect(master); send(g, 0.8); o.start(at(s)); o.stop(at(s + 2.3)); }); };
-  [0.7, 1.15, 1.55, 1.7, 1.85, 2.0].forEach((s, i) => bell(s, midi([72, 76, 79, 81, 84, 86][i]), 0.06));   // the mark builds
-  bell(2.6, midi(88), 0.07);
-  [5.0, 6.0, 7.0, 8.0].forEach((s, i) => bell(s, midi([79, 81, 84, 86][i]), 0.05));                     // collateral cycles
-  bell(9.7, midi(84), 0.06); bell(10.0, midi(88), 0.05); bell(11.4, midi(86), 0.05);
-  bell(15.3, midi(88), 0.07);
-  [17.3, 17.6, 17.9, 18.2].forEach((s, i) => bell(s, midi([76, 79, 83, 86][i]), 0.045));
-  bell(23.4, midi(89), 0.08);
-  [25.1, 25.3, 25.5, 25.8].forEach((s, i) => bell(s, midi([72, 76, 79, 84][i]), 0.05)); bell(26.0, midi(88), 0.07);
+  bell(2.6, midi(84), 0.045);                 // Lendly lands
+  bell(15.3, midi(88), 0.04);                 // funded
+  bell(23.4, midi(89), 0.045);                // 100%
+  bell(26.0, midi(84), 0.045);                // end card
 }
