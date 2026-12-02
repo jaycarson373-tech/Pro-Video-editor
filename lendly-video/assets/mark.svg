@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="200 188 854 854" fill="#85f3df">
+<defs><path id="c" d="M294 607a66 66 0 0 1 130 0q-8 16-8 38v326H303V645q0-23-9-38"/><clipPath id="cut"><path d="M270 537h710v109L270 912zM270 953l710-264v302H270z"/></clipPath></defs>
+<path d="M241 442 627 260l385 182-3 11H243zM262 477h728v59H262z"/>
+<g clip-path="url(#cut)"><use href="#c"/><use href="#c" x="179"/><use href="#c" x="358"/><use href="#c" x="537"/></g></svg>
