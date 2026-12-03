@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Crack the Enigma — teaser</title>
+<style>
+  @font-face { font-family: 'Type'; src: url(data:font/woff2;base64,__TYPE__) format('woff2'); }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: grid; place-items: center; }
+  #stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; display: block; }
+  #ui { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; transition: opacity .2s; }
+  #ui.hide { opacity: 0; pointer-events: none; }
+  button { font: 600 15px/1 system-ui, sans-serif; letter-spacing: .2em; color: #120c02; background: #f6bf47; border: 0; border-radius: 999px; padding: 1em 2em; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="c" width="1920" height="1080"></canvas><div id="ui"><button id="play" type="button">PLAY</button></div></div>
+<script>
+/*
+  Crack the Enigma — 15 s cinematic teaser. No text on screen: only the machine, paper, the lattice and the safe.
+  0-4 cipher room macro · 4-8 fast cuts · 8-12 the lattice holds against a quantum chip · 12-15 every lamp, then the lock.
+*/
+const W = 1920, H = 1080, DUR = 15;
+const AMBER = '#f6bf47', CREAM = '#efe4cc', BLUE = '#6cc4ff';
+const TYPE = "'Type', 'Courier New', monospace";
+const cv = document.getElementById('c'); let ctx = cv.getContext('2d');
+let LOGO, GRAIN, PAPER, NOISE;
+
+// ------------------------------------------------------------------ helpers
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, t) => a + (b - a) * t;
+const P = (t, a, b) => clamp((t - a) / (b - a));
+const eo = x => 1 - Math.pow(1 - clamp(x), 3);
+const eio = x => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const back = x => { x = clamp(x); const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+function hash(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+function env(t, times, d) { let v = 0; for (const s of times) if (t >= s) v = Math.max(v, Math.exp(-(t - s) * d)); return v; }
+const SPR = {};
+function sprite(col) {
+  if (SPR[col]) return SPR[col];
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, col); gr.addColorStop(0.25, col + 'aa'); gr.addColorStop(1, col + '00');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return (SPR[col] = c);
+}
+function glow(x, y, r, col, a = 1) { if (a <= 0.003 || r <= 0) return; ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(sprite(col), x - r, y - r, r * 2, r * 2); ctx.restore(); }
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const rl = n => LETTERS[Math.floor(hash(n) * 26)];
+function keyLight(x, y, r, a = 1) {      // the single desk lamp's warm pool
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(255,196,110,${0.34 * a})`); g.addColorStop(0.45, `rgba(170,105,40,${0.14 * a})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+function dark() { ctx.fillStyle = '#050403'; ctx.fillRect(0, 0, W, H); }
+function cam(s, x = 0, y = 0, r = 0) { ctx.translate(W / 2 + x, H / 2 + y); ctx.rotate(r); ctx.scale(s, s); ctx.translate(-W / 2, -H / 2); }
+
+// ------------------------------------------------------------------ typing: unseen fingers (one press drives a lamp, a rotor step, a tape character)
+const KEYS = [];
+{ let t = 0.32, i = 0; while (t < 4.0) { KEYS.push(t); t += 0.2 + hash(i++ * 3.1) * 0.13; } }
+const KEYS_FAST = []; { let t = 5.5, i = 0; while (t < 8.0) { KEYS_FAST.push(t); t += lerp(0.12, 0.045, P(t, 5.5, 8)) * (0.7 + hash(i++ + 50) * 0.6); } }
+function pressesBefore(t) { let n = 0; for (const k of KEYS) if (k <= t) n++; return n; }
+function lampOf(i) { return Math.floor(hash(i * 7.7 + 1) * 26); }
+
+// ------------------------------------------------------------------ the rotors (macro)
+function rotorAngle(t, which) {
+  // right rotor steps every press; middle on presses 6 and 12; left on press 13
+  let steps = 0, last = -9;
+  KEYS.forEach((k, i) => { if (which === 2 || (which === 1 && (i === 5 || i === 11)) || (which === 0 && i === 12)) { if (k <= t) { steps++; last = k; } } });
+  const frac = last > 0 ? back(clamp((t - last) / 0.11)) : 1;
+  return ((steps - 1 + frac) * Math.PI * 2 / 26) + which * 1.3;
+}
+const ROTC = [];
+function rotor(cx, cy, w, h, ang, blur, seed) {
+  const idx = Math.round(seed / 9); let oc = ROTC[idx];
+  if (!oc) { oc = ROTC[idx] = document.createElement('canvas'); oc.width = w; oc.height = h; }
+  const o = oc.getContext('2d'); o.setTransform(1, 0, 0, 1, 0, 0); o.clearRect(0, 0, w, h);
+  const keep = ctx; ctx = o; rotorRaw(w / 2, h / 2, w, h, ang, seed); ctx = keep;
+  ctx.save(); if (blur > 0.3) ctx.filter = `blur(${blur.toFixed(1)}px)`; ctx.drawImage(oc, cx - w / 2, cy - h / 2); ctx.restore();
+}
+function rotorRaw(cx, cy, w, h, ang, seed) {
+  ctx.save();
+  const x0 = cx - w / 2, R = h / 2;
+  // thumbwheel: brass, knurled
+  const tw = w * 0.34;
+  let g = ctx.createLinearGradient(0, cy - R, 0, cy + R);
+  g.addColorStop(0, '#120c05'); g.addColorStop(0.25, '#7a5a26'); g.addColorStop(0.42, '#e2b866'); g.addColorStop(0.6, '#8a6428'); g.addColorStop(1, '#0d0904');
+  ctx.fillStyle = g; ctx.fillRect(x0, cy - R, tw, h);
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  for (let k = 0; k < 64; k++) { const th = ang + k * Math.PI * 2 / 64, c = Math.cos(th); if (c <= 0.05) continue;
+    const y = cy + Math.sin(th) * R, hh = Math.max(1, c * 7); ctx.fillRect(x0, y - hh / 2, tw, hh); }
+  // letter ring: black bakelite, cream letters on the drum
+  g = ctx.createLinearGradient(0, cy - R, 0, cy + R);
+  g.addColorStop(0, '#000'); g.addColorStop(0.3, '#1a1612'); g.addColorStop(0.45, '#2c241b'); g.addColorStop(0.7, '#0e0c0a'); g.addColorStop(1, '#000');
+  ctx.fillStyle = g; ctx.fillRect(x0 + tw + 6, cy - R, w - tw - 6, h);
+  ctx.font = `64px ${TYPE}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let i = 0; i < 26; i++) { const th = ang + i * Math.PI * 2 / 26, c = Math.cos(th); if (c <= 0.12) continue;
+    const y = cy + Math.sin(th) * R * 0.97;
+    ctx.save(); ctx.translate(x0 + tw + 6 + (w - tw - 6) / 2, y); ctx.scale(1, c); ctx.globalAlpha = c * c;
+    ctx.fillStyle = Math.abs(Math.sin(th)) < 0.12 ? '#fff3d6' : '#cdbb98'; ctx.fillText(LETTERS[(i + seed) % 26], 0, 4); ctx.restore(); }
+  // brass spacer ring + highlight from the lamp
+  ctx.fillStyle = 'rgba(226,184,102,.65)'; ctx.fillRect(x0 + tw, cy - R, 6, h);
+  g = ctx.createLinearGradient(0, cy - R, 0, cy + R); g.addColorStop(0, 'rgba(0,0,0,.95)'); g.addColorStop(0.2, 'rgba(0,0,0,0)'); g.addColorStop(0.8, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.95)');
+  ctx.fillStyle = g; ctx.fillRect(x0, cy - R, w, h);
+  ctx.restore();
+}
+function shotRotors(t, lt) {
+  dark();
+  ctx.save(); cam(lerp(1.0, 1.1, eio(P(lt, 0, 1.9))), lerp(30, -20, lt / 1.9), 0);
+  keyLight(520, 120, 1300, 1);
+  // axle
+  ctx.fillStyle = '#1b140b'; ctx.fillRect(260, 520, 1400, 40);
+  const foc = eio(P(lt, 0.3, 1.2));                         // rack focus from right rotor to the middle one
+  [[600, 0, lerp(10, 9, foc)], [960, 1, lerp(5, 0, foc)], [1320, 2, lerp(0, 4, foc)]].forEach(([x, i, b]) => rotor(x, 540, 300, 880, rotorAngle(t, i), b, i * 9));
+  // brass index bar across the drums (the window line)
+  ctx.save(); ctx.globalAlpha = 0.85; ctx.fillStyle = 'rgba(160,118,50,.55)'; ctx.fillRect(200, 488, 1520, 4); ctx.fillRect(200, 588, 1520, 4); ctx.restore();
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ the lamp board
+const LAMPROWS = [9, 8, 9];
+function lampPos(i) { let r = 0, k = i; while (k >= LAMPROWS[r]) { k -= LAMPROWS[r]; r++; } const n = LAMPROWS[r]; return [W / 2 + (k - (n - 1) / 2) * 170 + (r === 1 ? 0 : 0), 360 + r * 175]; }
+function lampBoard(t, lit, o = {}) {           // lit: index -> 0..1
+  ctx.save();
+  // plate
+  const g = ctx.createLinearGradient(0, 200, 0, 920); g.addColorStop(0, '#0d0b09'); g.addColorStop(1, '#030302');
+  ctx.fillStyle = g; ctx.fillRect(120, 230, 1680, 640);
+  ctx.strokeStyle = 'rgba(190,140,60,.35)'; ctx.lineWidth = 3; ctx.strokeRect(150, 255, 1620, 590);
+  for (let i = 0; i < 26; i++) {
+    const [x, y] = lampPos(i), L = lit(i);
+    // brass bezel
+    const bz = ctx.createLinearGradient(x - 70, y - 50, x + 70, y + 50); bz.addColorStop(0, '#d9ad5c'); bz.addColorStop(0.5, '#5a3f16'); bz.addColorStop(1, '#b8893c');
+    ctx.fillStyle = bz; ctx.beginPath(); ctx.ellipse(x, y, 70, 56, 0, 0, Math.PI * 2); ctx.fill();
+    // glass
+    const gl = ctx.createRadialGradient(x - 18, y - 16, 4, x, y, 60);
+    if (L > 0.01) { gl.addColorStop(0, `rgba(255,248,215,${L})`); gl.addColorStop(0.35, `rgba(246,191,71,${0.4 + 0.6 * L})`); gl.addColorStop(1, `rgba(120,60,8,${0.6 + 0.4 * L})`); }
+    else { gl.addColorStop(0, '#3a2f22'); gl.addColorStop(0.5, '#15110c'); gl.addColorStop(1, '#070605'); }
+    ctx.fillStyle = gl; ctx.beginPath(); ctx.ellipse(x, y, 56, 44, 0, 0, Math.PI * 2); ctx.fill();
+    // filament + bloom
+    if (L > 0.01) { glow(x, y, 150 * (0.6 + 0.4 * L), AMBER, 0.55 * L); glow(x, y, 50, '#fff4d8', 0.6 * L); }
+    // specular
+    ctx.fillStyle = 'rgba(255,240,210,.18)'; ctx.beginPath(); ctx.ellipse(x - 20, y - 18, 16, 8, -0.4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+function keysForeground(t, pressT) {           // round typewriter keys, out of focus, one dips at each press
+  ctx.save(); ctx.filter = 'blur(16px)';
+  const ks = [];
+  for (let i = 0; i < 9; i++) ks.push([140 + i * 210, 1010 + (i % 2) * 30 + env(t, pressT.filter((k, j) => j % 9 === i), 14) * 22]);
+  ctx.fillStyle = '#b48a44'; ctx.beginPath(); ks.forEach(([x, y]) => { ctx.moveTo(x + 86, y); ctx.ellipse(x, y, 86, 60, 0, 0, Math.PI * 2); }); ctx.fill();
+  ctx.fillStyle = '#0b0907'; ctx.beginPath(); ks.forEach(([x, y]) => { ctx.moveTo(x + 74, y - 6); ctx.ellipse(x, y - 6, 74, 50, 0, 0, Math.PI * 2); }); ctx.fill();
+  ctx.restore();
+}
+function shotLamps(t, lt, dur) {
+  dark();
+  ctx.save(); cam(lerp(1.12, 1.22, eio(lt / dur)), lerp(-40, 20, lt / dur), -10, -0.04);
+  keyLight(420, 60, 1500, 0.9);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.transform(1, 0, -0.12, 0.78, 0, 0); ctx.translate(-W / 2, -H / 2);
+  lampBoard(t, i => { let v = 0; KEYS.forEach((k, j) => { if (lampOf(j) === i && t >= k) v = Math.max(v, (t - k < 0.2 ? 1 : Math.exp(-(t - k - 0.2) * 12)) * clamp((t - k) / 0.03)); }); return v; });
+  ctx.restore();
+  keysForeground(t, KEYS);
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ the typewriter and its paper tape
+function shotTape(t, lt) {
+  dark();
+  ctx.save(); cam(lerp(1.05, 1.12, eio(lt)), lerp(20, -30, lt), 0, 0.03);
+  keyLight(1300, 80, 1300, 1);
+  // platen
+  let g = ctx.createLinearGradient(0, 600, 0, 860); g.addColorStop(0, '#000'); g.addColorStop(0.35, '#2a2520'); g.addColorStop(0.5, '#4a4036'); g.addColorStop(0.7, '#15120f'); g.addColorStop(1, '#000');
+  ctx.fillStyle = g; ctx.fillRect(-200, 600, 2400, 260);
+  // metal type guide
+  ctx.fillStyle = '#6b5735'; ctx.fillRect(1180, 470, 140, 14); ctx.fillStyle = '#2a2116'; ctx.fillRect(1236, 430, 28, 60);
+  // the tape: characters are struck at x=1250 and the tape slides left one pitch per press
+  const n = pressesBefore(t), last = n ? KEYS[n - 1] : -9, slide = eo((t - last) / 0.06), pitch = 46;
+  const ty = 470, th = 120;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 30; ctx.shadowOffsetY = 14;
+  ctx.drawImage(PAPER, 0, 0, 1400, 120, -100, ty, 1380 + (n - 1 + slide) * 0 + 0, th); ctx.restore();
+  // paper fades behind the strike point (still in the machine)
+  ctx.font = `62px ${TYPE}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  for (let i = 0; i < n; i++) {
+    const gpos = i + Math.floor(i / 5);                          // groups of five
+    const lastg = (n - 1) + Math.floor((n - 1) / 5);
+    const x = 1250 - (lastg - gpos) * pitch - (1 - slide) * 0 - slide * 0;
+    const xx = x - (i === n - 1 ? 0 : 0) - pitch * (1 - slide) * 0;
+    if (xx < -100) continue;
+    const blur = Math.max(0, (1100 - xx) / 160);
+    ctx.save(); if (blur > 0.4) ctx.filter = `blur(${Math.min(9, blur).toFixed(1)}px)`;
+    ctx.globalAlpha = 0.85 + 0.15 * hash(i); ctx.fillStyle = '#1a1612';
+    ctx.fillText('XZQYJGRKWTDHMVPBLNCFSKQZXW'[i % 26], xx + (hash(i + 1) - .5) * 3, ty + 62 + (hash(i + 2) - .5) * 3); ctx.restore();
+  }
+  // the typebar flicks in on each press
+  const hit = env(t, KEYS, 30);
+  if (hit > 0.05) { ctx.save(); ctx.globalAlpha = hit; ctx.strokeStyle = '#8f7a55'; ctx.lineWidth = 16; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(1250, 980); ctx.lineTo(1250, 560); ctx.stroke(); ctx.restore(); }
+  // left half out of focus
+  ctx.save(); const fg = ctx.createLinearGradient(0, 0, 900, 0); fg.addColorStop(0, 'rgba(5,4,3,.8)'); fg.addColorStop(1, 'rgba(5,4,3,0)'); ctx.fillStyle = fg; ctx.fillRect(-200, 0, 1100, H); ctx.restore();
+  ctx.restore();
+}
+
+// ------------------------------------------------------------------ fast cuts
+function shotPencil(t, lt, v) {
+  ctx.save(); cam(1.25 + v * 0.1, 0, 0, -0.06 + v * 0.03);
+  ctx.drawImage(PAPER, 0, 0, PAPER.width, PAPER.height, -100, -100, W + 200, H + 200);
+  const rows = 9, focus = 4 + (v % 2);
+  ctx.font = `58px ${TYPE}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  for (let r = 0; r < rows; r++) {
+    const y = 140 + r * 100, b = Math.abs(r - focus) * 2.6;
+    ctx.save(); if (b > 0.4) ctx.filter = `blur(${b.toFixed(1)}px)`; ctx.fillStyle = 'rgba(30,26,22,.88)';
+    let s = ''; for (let k = 0; k < 26; k++) s += (hash(r * 31 + k + v * 97) > 0.5 ? '1' : '0') + (k % 4 === 3 ? ' ' : '');
+    ctx.fillText(s, 120, y);
+    // earlier rows already struck through
+    if (r < focus) { ctx.strokeStyle = 'rgba(40,40,46,.8)'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(110, y + 4); for (let x = 110; x < 1820; x += 40) ctx.lineTo(x, y + 2 + Math.sin(x * 0.03 + r) * 3); ctx.stroke(); }
+    ctx.restore();
+  }
+  // the pencil crossing the focus row
+  const y = 140 + focus * 100, px = lerp(110, 1700, eio(P(lt, 0, 0.5)));
+  ctx.strokeStyle = 'rgba(38,38,44,.92)'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(110, y + 4); for (let x = 110; x < px; x += 20) ctx.lineTo(x, y + 3 + Math.sin(x * 0.03 + focus) * 3); ctx.stroke();
+  ctx.save(); ctx.translate(px, y + 4); ctx.rotate(-0.75);
+  ctx.shadowColor = 'rgba(0,0,0,.5)'; ctx.shadowBlur = 30; ctx.shadowOffsetX = 30; ctx.shadowOffsetY = 30;
+  ctx.fillStyle = '#d9c39a'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(70, -18); ctx.lineTo(70, 18); ctx.closePath(); ctx.fill();   // shaved wood
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = '#2b2b2f'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(22, -6); ctx.lineTo(22, 6); ctx.closePath(); ctx.fill();    // graphite
+  const bg = ctx.createLinearGradient(0, -18, 0, 18); bg.addColorStop(0, '#3a3530'); bg.addColorStop(0.5, '#15120f'); bg.addColorStop(1, '#2a2520');
+  ctx.fillStyle = bg; ctx.fillRect(70, -18, 900, 36);
+  ctx.fillStyle = '#a9813c'; ctx.fillRect(970, -20, 60, 40);
+  ctx.restore();
+  ctx.restore();
+  ctx.fillStyle = 'rgba(40,24,6,.35)'; ctx.fillRect(0, 0, W, H);           // amber-dim the paper
+  keyLight(700, 200, 1400, 0.8);
+}
+const STRIPC = [];
+function stripCanvas(s) {
+  if (STRIPC[s]) return STRIPC[s];
+  const oc = document.createElement('canvas'); oc.width = 200; oc.height = H + 980; const o = oc.getContext('2d');
+  const dir = s % 2 ? 1 : -1; o.translate(100, 490);
+  o.fillStyle = `rgb(${232 - s % 3 * 8},${220 - s % 3 * 8},${196 - s % 3 * 10})`; o.shadowColor = 'rgba(0,0,0,.6)'; o.shadowBlur = 20; o.fillRect(-58, -450, 116, H + 900);
+  o.shadowColor = 'transparent'; o.font = `60px ${TYPE}`; o.textAlign = 'center'; o.textBaseline = 'middle'; o.fillStyle = '#231d17';
+  for (let k = -8; k < 24; k++) for (let gh = 0; gh < 3; gh++) { o.globalAlpha = gh ? 0.15 : 0.85; o.fillText(rl(s * 41 + k * 3), 0, k * 74 - gh * dir * 10); }
+  return (STRIPC[s] = oc);
+}
+function shotStrips(t, lt, v) {
+  dark();
+  ctx.save(); cam(1.3, 0, 0, -0.14 + v * 0.06);
+  keyLight(960, 300, 1300, 1.1);
+  ctx.font = `60px ${TYPE}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (let s = 0; s < 11; s++) {
+    const x = 180 + s * 160, dir = s % 2 ? 1 : -1, sp = (140 + hash(s + v) * 200) * dir, off = (lt * sp + hash(s) * 600) % 74;
+    const b = Math.abs(x - 960) / 120;
+    ctx.save(); if (b > 0.5) ctx.filter = `blur(${Math.min(10, b).toFixed(1)}px)`;
+    ctx.drawImage(stripCanvas(s), x - 100, off - 490); ctx.restore();
+  }
+  ctx.restore();
+  ctx.fillStyle = 'rgba(40,24,6,.3)'; ctx.fillRect(0, 0, W, H);
+}
+function shotDial(t, lt, v) {
+  dark();
+  ctx.save(); cam(1.0 + v * 0.15, 0, 0, 0);
+  const cx = 960, cy = 560, R = 380;
+  // bakelite bezel and brass ring
+  ctx.fillStyle = '#0c0a08'; ctx.beginPath(); ctx.arc(cx, cy, R + 70, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#a7803c'; ctx.lineWidth = 10; ctx.beginPath(); ctx.arc(cx, cy, R + 22, 0, Math.PI * 2); ctx.stroke();
+  // back-lit amber glass
+  const flick = 0.75 + 0.25 * hash(Math.floor(t * 40));
+  const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+  g.addColorStop(0, `rgba(255,214,130,${0.95 * flick})`); g.addColorStop(0.6, `rgba(220,140,40,${0.8 * flick})`); g.addColorStop(1, 'rgba(70,32,4,1)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+  // tick scale
+  ctx.strokeStyle = 'rgba(40,20,2,.85)';
+  for (let i = 0; i <= 120; i++) { const a = Math.PI * 0.8 + i / 120 * Math.PI * 1.4, l = i % 10 === 0 ? 46 : i % 5 === 0 ? 28 : 16; ctx.lineWidth = i % 10 === 0 ? 4 : 2;
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * (R - 30), cy + Math.sin(a) * (R - 30)); ctx.lineTo(cx + Math.cos(a) * (R - 30 - l), cy + Math.sin(a) * (R - 30 - l)); ctx.stroke(); }
+  ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(cx, cy, R - 130, Math.PI * 0.8, Math.PI * 2.2); ctx.stroke();
+  // the needle sweeps through static
+  const a = Math.PI * 0.8 + (0.5 + 0.45 * Math.sin(lt * 5 + v * 2)) * Math.PI * 1.4;
+  ctx.strokeStyle = '#1a0d02'; ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(a) * (R - 40), cy + Math.sin(a) * (R - 40)); ctx.stroke();
+  ctx.fillStyle = '#2a1a08'; ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#c69a4c'; ctx.beginPath(); ctx.arc(cx, cy, 14, 0, Math.PI * 2); ctx.fill();
+  glow(cx, cy, R * 1.4, AMBER, 0.25 * flick);
+  ctx.restore();
+  // static
+  ctx.save(); ctx.globalAlpha = 0.22 + 0.2 * hash(Math.floor(t * 60)); ctx.globalCompositeOperation = 'overlay';
+  const ox = Math.floor(hash(Math.floor(t * 60) + 3) * 256), oy = Math.floor(hash(Math.floor(t * 60) + 4) * 256);
+  for (let x = -ox; x < W; x += 256) for (let y = -oy; y < H; y += 256) ctx.drawImage(NOISE, x, y);
+  ctx.restore();
+  for (let i = 0; i < 6; i++) { const y = hash(Math.floor(t * 30) * 7 + i) * H; ctx.fillStyle = `rgba(255,220,160,${0.05 + 0.08 * hash(i + t)})`; ctx.fillRect(0, y, W, 2 + hash(i) * 5); }
+}
+function shotLampsFast(t, lt, dur, v) {
+  dark();
+  ctx.save(); const sh = 6 * env(t, KEYS_FAST, 20);
+  cam(1.35 + v * 0.12, (hash(t * 91) - .5) * sh, (hash(t * 73) - .5) * sh, v ? 0.05 : -0.08);
+  keyLight(500, 60, 1500, 0.7);
+  ctx.save(); ctx.translate(W / 2, H / 2); ctx.transform(1, 0, -0.12, 0.78, 0, 0); ctx.translate(-W / 2, -H / 2);
+  lampBoard(t, i => { let vv = 0; KEYS_FAST.forEach((k, j) => { if (Math.floor(hash(j * 5.3 + 9) * 26) === i && t >= k) vv = Math.max(vv, Math.exp(-(t - k) * 16)); }); return vv; });
+  ctx.restore();
+  ctx.restore();
+}
+const CUTS = [[4.0, shotPencil, 0], [4.55, shotStrips, 0], [5.05, shotDial, 0], [5.5, shotLampsFast, 0], [5.9, shotPencil, 1], [6.3, shotStrips, 1], [6.7, shotDial, 1], [7.05, shotLampsFast, 1], [7.4, shotPencil, 2], [7.6, shotStrips, 2], [7.78, shotLampsFast, 2], [8.0, null, 0]];
+
+// ------------------------------------------------------------------ the lattice
+const NODES = [];
+for (let x = -7; x <= 7; x++) for (let y = -4; y <= 4; y++) for (let z = 0; z < 6; z++) NODES.push([x, y, z]);
+function lattice(t, chip) {
+  const lt = t - 8, yaw = -0.35 + lt * 0.07, pitch = 0.18 + Math.sin(lt * 0.3) * 0.05, S = 150, F = 1100, zc = 1500 - lt * 60;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const pts = NODES.map(([x, y, z], i) => {
+    const n = 0.22 * Math.sin(lt * 1.7 + i * 1.3) + 0.15 * Math.sin(lt * 2.9 + i * 0.7);
+    let X = (x + n * 0.4) * S, Y = (y + n * 0.3) * S, Z = (z - 2.5 + n * 0.2) * S;
+    const X1 = X * cy + Z * sy, Z1 = -X * sy + Z * cy, Y1 = Y * cp - Z1 * sp, Z2 = Y * sp + Z1 * cp;
+    const d = F / (F + zc + Z2);
+    let sx = W / 2 + X1 * d * 1.4, sy2 = H / 2 + Y1 * d * 1.4;
+    // the quantum blade pushes nodes aside; the lattice springs back
+    let hot = 0;
+    if (chip && chip.k > 0) { const dx = sx - chip.x, dy = sy2 - chip.y, along = dx * chip.ux + dy * chip.uy, perp = -dx * chip.uy + dy * chip.ux;
+      if (along > 0 && along < chip.len) { const f = Math.exp(-(perp * perp) / 3000) * chip.k; sx += -chip.uy * Math.sign(perp || 1) * f * 50; sy2 += chip.ux * Math.sign(perp || 1) * f * 50; hot = f; } }
+    return [sx, sy2, d, hot];
+  });
+  // lines along x and y
+  ctx.save(); ctx.lineWidth = 1.2;
+  const idx = (x, y, z) => ((x + 7) * 9 + (y + 4)) * 6 + z;
+  ctx.beginPath();
+  for (let x = -7; x <= 7; x++) for (let y = -4; y <= 4; y++) for (let z = 0; z < 6; z++) {
+    const a = pts[idx(x, y, z)];
+    if (x < 7) { const b = pts[idx(x + 1, y, z)]; ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+    if (y < 4) { const b = pts[idx(x, y + 1, z)]; ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+  }
+  ctx.strokeStyle = 'rgba(246,191,71,.13)'; ctx.stroke(); ctx.restore();
+  // digits at every node, flickering like noise
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  pts.map((p, i) => [p, i]).sort((a, b) => a[0][2] - b[0][2]).forEach(([[x, y, d, hot], i]) => {
+    const fl = 0.5 + 0.5 * Math.sin(lt * 6 + i * 2.1), dig = Math.floor(hash(i + Math.floor(lt * 9 + hash(i) * 9)) * 10);
+    const size = 44 * d * 1.4, a = clamp(d * 1.6) * (0.35 + 0.65 * fl);
+    ctx.font = `${size.toFixed(1)}px ${TYPE}`;
+    ctx.fillStyle = hot > 0.15 ? `rgba(150,210,255,${a})` : `rgba(246,${191 + 40 * fl | 0},${100 + 80 * fl | 0},${a})`;
+    ctx.fillText(dig, x, y);
+    if (fl > 0.85 && d > 0.45) glow(x, y, size * 1.4, AMBER, 0.12);
+  });
+}
+function chipDraw(x, y, s, a, t) {
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(x, y); ctx.scale(s, s); ctx.rotate(0.06);
+  ctx.transform(1, 0.05, -0.12, 0.92, 0, 0);
+  glow(0, 0, 420, BLUE, 0.35);
+  // pins
+  ctx.fillStyle = '#9fb3c6';
+  for (let i = 0; i < 14; i++) { const o = -182 + i * 28; ctx.fillRect(o, -232, 10, 34); ctx.fillRect(o, 198, 10, 34); ctx.fillRect(-232, o, 34, 10); ctx.fillRect(198, o, 34, 10); }
+  // package
+  const g = ctx.createLinearGradient(-200, -200, 200, 200); g.addColorStop(0, '#1b2a3a'); g.addColorStop(1, '#070d14');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(-200, -200, 400, 400, 18); ctx.fill();
+  ctx.strokeStyle = 'rgba(108,196,255,.6)'; ctx.lineWidth = 3; ctx.stroke();
+  // die with qubits
+  ctx.fillStyle = '#0b1826'; ctx.fillRect(-120, -120, 240, 240); ctx.strokeStyle = 'rgba(108,196,255,.8)'; ctx.lineWidth = 2; ctx.strokeRect(-120, -120, 240, 240);
+  ctx.strokeStyle = 'rgba(108,196,255,.45)'; ctx.lineWidth = 3;
+  for (let i = 0; i < 4; i++) { const o = -84 + i * 56; ctx.beginPath(); ctx.moveTo(-84, o); ctx.lineTo(84, o); ctx.moveTo(o, -84); ctx.lineTo(o, 84); ctx.stroke(); }
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { const q = 0.5 + 0.5 * Math.sin(t * 9 + i * 1.7 + j * 2.3);
+    ctx.fillStyle = `rgba(170,225,255,${0.5 + 0.5 * q})`; ctx.beginPath(); ctx.arc(-84 + i * 56, -84 + j * 56, 11, 0, Math.PI * 2); ctx.fill(); glow(-84 + i * 56, -84 + j * 56, 30, BLUE, 0.3 * q); }
+  ctx.restore();
+}
+function sceneLattice(t) {
+  dark();
+  const lt = t - 8;
+  // the chip arrives, attacks, fails
+  const ca = eo(P(t, 9.3, 9.9)) * (1 - eio(P(t, 11.25, 11.9))), fl = t > 10.95 && t < 11.5 ? (hash(Math.floor(t * 40)) > 0.4 ? 1 : 0.25) : 1;
+  const cs = lerp(0.15, 0.62, eo(P(t, 9.3, 10.1))) * lerp(1, 0.4, eio(P(t, 11.25, 11.9)));
+  const cx = lerp(1450, 1430, P(t, 9.3, 11)), cyy = lerp(330, 360, P(t, 9.3, 11));
+  const bladeK = eo(P(t, 10.25, 10.5)) * (1 - eio(P(t, 10.95, 11.35)));
+  const ang = lerp(2.55, 2.85, eio(P(t, 10.25, 11.0)));
+  const chip = { x: cx, y: cyy, ux: Math.cos(ang), uy: Math.sin(ang), len: 1500 * eo(P(t, 10.25, 10.6)) * (1 - 0.6 * P(t, 10.95, 11.3)), k: bladeK };
+  ctx.save(); ctx.globalAlpha = eo(P(t, 8.15, 9.2)); lattice(t, chip); ctx.restore();
+  // the lattice holds: an amber pulse rolls through it
+  const hold = env(t, [11.2], 2.2) * (t > 11.2 ? 1 : 0);
+  if (hold > 0.01) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const r = 200 + (1 - hold) * 1400; const g = ctx.createRadialGradient(W / 2, H / 2, r * 0.8, W / 2, H / 2, r);
+    g.addColorStop(0, 'rgba(246,191,71,0)'); g.addColorStop(0.9, `rgba(246,191,71,${0.25 * hold})`); g.addColorStop(1, 'rgba(246,191,71,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+  // the blade
+  if (bladeK > 0.01) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      ctx.strokeStyle = k ? `rgba(108,196,255,${0.35 * bladeK})` : `rgba(220,240,255,${0.9 * bladeK})`; ctx.lineWidth = [4, 14, 40][k]; ctx.shadowColor = BLUE; ctx.shadowBlur = 30;
+      ctx.beginPath(); let x = chip.x, y = chip.y; ctx.moveTo(x, y);
+      for (let s = 0; s < chip.len; s += 40) { const j = (hash(s + Math.floor(t * 30)) - .5) * (t > 10.95 ? 40 : 10); x = chip.x + chip.ux * s - chip.uy * j; y = chip.y + chip.uy * s + chip.ux * j; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+    // sparks where it is turned away
+    for (let i = 0; i < 26; i++) { const s = chip.len * hash(i + Math.floor(t * 20)), px = chip.x + chip.ux * s, py = chip.y + chip.uy * s;
+      glow(px + (hash(i * 3 + t) - .5) * 80, py + (hash(i * 5 + t) - .5) * 80, 16, BLUE, 0.6 * bladeK); }
+    ctx.restore();
+  }
+  if (ca > 0.01) chipDraw(cx, cyy, cs, ca * fl, t);
+  // paper texture dissolving into the void (hard cut in at 8.0)
+  const dp = P(t, 8.12, 8.95);
+  if (dp < 1) {
+    const cw = 32, cols = Math.ceil(W / cw), rows = Math.ceil(H / cw);
+    ctx.save(); ctx.beginPath();
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const th = 0.65 * hash(r * 131 + c * 7) + 0.35 * (1 - Math.abs(c / cols - 0.5) * 2) ; if (th > dp * 1.05) ctx.rect(c * cw, r * cw, cw, cw); }
+    ctx.clip();
+    ctx.drawImage(PAPER, 0, 0, PAPER.width, PAPER.height, -60, -60, W + 120, H + 120);
+    ctx.font = `46px ${TYPE}`; ctx.fillStyle = 'rgba(30,26,22,.85)'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    for (let r = 0; r < 11; r++) { let s = ''; for (let k = 0; k < 34; k++) s += Math.floor(hash(r * 71 + k) * 10); ctx.fillText(s, 80, 80 + r * 92); }
+    ctx.fillStyle = 'rgba(40,24,6,.3)'; ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    // burning edges
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let r = 0; r < rows; r += 1) for (let c = 0; c < cols; c += 1) { const th = 0.65 * hash(r * 131 + c * 7) + 0.35 * (1 - Math.abs(c / cols - 0.5) * 2); const e = th - dp * 1.05;
+      if (e > 0 && e < 0.04) { ctx.fillStyle = `rgba(246,191,71,${0.5 * (1 - e / 0.04)})`; ctx.fillRect(c * cw, r * cw, cw, cw); } }
+    ctx.restore();
+  }
+}
+
+// ------------------------------------------------------------------ finale: every lamp at once, dark, then the lock
+function sceneFinale(t) {
+  dark();
+  const lt = t - 12;
+  if (t < 13.75) {
+    ctx.save(); cam(lerp(1.0, 1.06, eio(P(t, 12, 13.7))), 0, 0, 0);
+    const room = 1 - P(t, 13.05, 13.5);
+    keyLight(420, 60, 1500, 0.55 * room);
+    const all = eo(P(t, 12.65, 12.75)) * (1 - eio(P(t, 13.1, 13.6)));
+    ctx.save(); ctx.translate(W / 2, H / 2); ctx.transform(1, 0, -0.08, 0.8, 0, 0); ctx.translate(-W / 2, -H / 2);
+    ctx.globalAlpha = 0.25 + 0.75 * Math.max(room * 0.6, all);
+    lampBoard(t, i => all * (0.92 + 0.08 * hash(i + Math.floor(t * 30))) + (t > 13.1 ? 0.15 * Math.exp(-(t - 13.1) * 3) : 0));
+    ctx.restore();
+    if (all > 0.02) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = `rgba(246,191,71,${0.18 * all})`; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+    ctx.restore();
+  }
+  // black, warm amber light, and the safe
+  const la = eio(P(t, 13.85, 14.5));
+  if (la > 0) {
+    const click = env(t, [14.4], 9) * (t > 14.4 ? 1 : 0), kick = click * 6;
+    ctx.save(); ctx.translate((hash(t * 51) - .5) * kick, (hash(t * 37) - .5) * kick);
+    const s = lerp(560, 600, eio(P(t, 13.85, 15)));
+    ctx.save(); ctx.globalAlpha = la;
+    // soft vignette mask around the logo so its square edge vanishes into black
+    const m = document.createElement('canvas'); m.width = m.height = 600; const mg = m.getContext('2d');
+    mg.drawImage(LOGO, 0, 0, 600, 600); mg.globalCompositeOperation = 'destination-in';
+    const rg = mg.createRadialGradient(300, 290, 170, 300, 290, 300); rg.addColorStop(0, '#000'); rg.addColorStop(1, 'rgba(0,0,0,0)'); mg.fillStyle = rg; mg.fillRect(0, 0, 600, 600);
+    ctx.drawImage(m, W / 2 - s / 2, H / 2 - s / 2 - 10, s, s);
+    ctx.restore();
+    // warm amber top light
+    ctx.save(); ctx.globalCompositeOperation = 'soft-light'; const g = ctx.createRadialGradient(W / 2, 120, 0, W / 2, 120, 700);
+    g.addColorStop(0, `rgba(246,191,71,${0.85 * la})`); g.addColorStop(1, 'rgba(246,191,71,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore();
+    glow(W / 2, 140, 520, AMBER, 0.12 * la);
+    // the seam light flares on the lock
+    if (click > 0.02) { glow(W / 2 - s * 0.31, H / 2 - s * 0.1, 220, '#3ef0a0', 0.35 * click); glow(W / 2, H / 2 - 10, 120, '#3ef0a0', 0.25 * click); }
+    ctx.restore();
+  }
+}
+
+// ------------------------------------------------------------------ frame
+function render(t) {
+  t = clamp(t, 0, DUR - 1e-4);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.filter = 'none'; ctx.shadowBlur = 0;
+  // gate weave
+  const wx = (hash(Math.floor(t * 24)) - .5) * 1.6, wy = (hash(Math.floor(t * 24) + 9) - .5) * 1.6;
+  ctx.save(); ctx.translate(wx, wy);
+  if (t < 1.9) shotRotors(t, t);
+  else if (t < 3.05) shotLamps(t, t - 1.9, 1.15);
+  else if (t < 4.0) shotTape(t, t - 3.05);
+  else if (t < 8.0) {
+    let i = 0; while (i < CUTS.length - 1 && t >= CUTS[i + 1][0]) i++;
+    const [s, fn, v] = CUTS[i], e = CUTS[i + 1][0];
+    if (fn === shotLampsFast) fn(t, t - s, e - s, v); else fn(t, t - s, v);
+    // a frame of black between some cuts
+    if (t - s < 1 / 24 && i % 3 === 1) dark();
+  }
+  else if (t < 12.0) sceneLattice(t);
+  else sceneFinale(t);
+  ctx.restore();
+  // lamp flicker on the whole frame (one bulb in the room)
+  if (t < 8 || (t > 12 && t < 13.5)) { ctx.fillStyle = `rgba(0,0,0,${0.06 + 0.06 * hash(Math.floor(t * 18))})`; ctx.fillRect(0, 0, W, H); }
+  // vignette
+  const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 1.0);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.78)'); ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  // film grain (24 fps)
+  ctx.save(); ctx.globalAlpha = 0.11; ctx.globalCompositeOperation = 'overlay';
+  const fr = Math.floor(t * 24), ox = Math.floor(hash(fr) * 256), oy = Math.floor(hash(fr + 0.5) * 256);
+  for (let x = -ox; x < W; x += 256) for (let y = -oy; y < H; y += 256) ctx.drawImage(GRAIN, x, y);
+  ctx.restore();
+  // dust specks
+  for (let i = 0; i < 3; i++) if (hash(fr * 3 + i) > 0.82) { ctx.fillStyle = `rgba(255,240,210,${0.25 * hash(fr + i)})`; ctx.beginPath(); ctx.arc(hash(fr * 5 + i) * W, hash(fr * 7 + i) * H, 1 + hash(fr + i * 3) * 2.5, 0, Math.PI * 2); ctx.fill(); }
+  // letterbox 2.39:1
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, 138); ctx.fillRect(0, H - 138, W, 138);
+}
+
+// ------------------------------------------------------------------ sound
+function buildAudio(ac, out, t0) {
+  const sr = ac.sampleRate, at = s => t0 + s;
+  let seed = 5; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const nbuf = d => { const b = ac.createBuffer(1, Math.ceil(d * sr), sr), c = b.getChannelData(0); for (let i = 0; i < c.length; i++) c[i] = rnd() * 2 - 1; return b; };
+  const NB = nbuf(2);
+  const master = ac.createGain(); master.gain.value = 0.85;
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -12; comp.ratio.value = 4; master.connect(comp); comp.connect(out);
+  const len = sr * 3, ir = ac.createBuffer(2, len, sr);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (rnd() * 2 - 1) * Math.pow(1 - i / len, 3); }
+  const verb = ac.createConvolver(); verb.buffer = ir; const vg = ac.createGain(); vg.gain.value = 0.3; verb.connect(vg); vg.connect(master);
+  const send = (n, a) => { const g = ac.createGain(); g.gain.value = a; n.connect(g); g.connect(verb); };
+  const burst = (s, d, type, f, q, v, dest = master) => { const n = ac.createBufferSource(); n.buffer = NB; const fl = ac.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+    const g = ac.createGain(); g.gain.setValueAtTime(v, at(s)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + d)); n.connect(fl); fl.connect(g); g.connect(dest); n.start(at(s), rnd()); n.stop(at(s + d + 0.02)); return g; };
+  const tone = (s, d, f, v, type = 'sine', f2) => { const o = ac.createOscillator(); o.type = type; o.frequency.setValueAtTime(f, at(s)); if (f2) o.frequency.exponentialRampToValueAtTime(f2, at(s + d));
+    const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.exponentialRampToValueAtTime(v, at(s + 0.004)); g.gain.exponentialRampToValueAtTime(0.0001, at(s + d)); o.connect(g); g.connect(master); o.start(at(s)); o.stop(at(s + d + 0.02)); return g; };
+  const rotorClick = (s, v = 1) => { burst(s, 0.03, 'bandpass', 3800, 7, 0.35 * v); burst(s + 0.012, 0.025, 'bandpass', 2400, 9, 0.22 * v); tone(s, 0.05, 210, 0.18 * v); };
+  const typeKey = (s, v = 1) => { burst(s, 0.07, 'lowpass', 700, 0.8, 0.5 * v); const g = burst(s + 0.004, 0.05, 'bandpass', 2600, 3, 0.3 * v); send(g, 0.4); tone(s, 0.06, 120, 0.2 * v); };
+  // low rising drone, 0 -> 12.6
+  const dr = ac.createGain(); dr.gain.setValueAtTime(0.0001, at(0)); dr.gain.exponentialRampToValueAtTime(0.18, at(2)); dr.gain.linearRampToValueAtTime(0.32, at(12.6)); dr.gain.setValueAtTime(0.32, at(13.1)); dr.gain.exponentialRampToValueAtTime(0.0001, at(13.6));
+  const dlp = ac.createBiquadFilter(); dlp.type = 'lowpass'; dlp.Q.value = 3; dlp.frequency.setValueAtTime(110, at(0)); dlp.frequency.exponentialRampToValueAtTime(260, at(8)); dlp.frequency.exponentialRampToValueAtTime(900, at(12.6));
+  dr.connect(dlp); dlp.connect(master); send(dlp, 0.3);
+  [[36.7, 'sawtooth'], [36.9, 'sawtooth'], [55, 'sawtooth'], [73.4, 'triangle']].forEach(([f, ty], i) => { const o = ac.createOscillator(); o.type = ty; o.frequency.setValueAtTime(f, at(0)); o.frequency.linearRampToValueAtTime(f * Math.pow(2, 2 / 12), at(12.6)); const g = ac.createGain(); g.gain.value = 0.3; o.connect(g); g.connect(dr); o.start(at(0)); o.stop(at(13.7)); });
+  // 0-4: keys, rotor clicks, the tape
+  KEYS.forEach((k, i) => { typeKey(k, 0.8); rotorClick(k + 0.03, 0.9); if (i === 5 || i === 11 || i === 12) rotorClick(k + 0.07, 1.2); });
+  // 4-8: cuts — pencil scratch, paper strips, radio static, lamps flashing faster
+  const scratch = (s, d) => { const n = ac.createBufferSource(); n.buffer = NB; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 5200; f.Q.value = 1.4; const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.linearRampToValueAtTime(0.16, at(s + 0.04)); g.gain.setValueAtTime(0.16, at(s + d - 0.05)); g.gain.linearRampToValueAtTime(0.0001, at(s + d)); n.connect(f); f.connect(g); g.connect(master); n.start(at(s)); n.stop(at(s + d + 0.02)); };
+  const slide = (s, d) => { const n = ac.createBufferSource(); n.buffer = NB; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.setValueAtTime(900, at(s)); f.frequency.linearRampToValueAtTime(1800, at(s + d)); f.Q.value = 0.8; const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, at(s)); g.gain.linearRampToValueAtTime(0.14, at(s + 0.06)); g.gain.linearRampToValueAtTime(0.0001, at(s + d)); n.connect(f); f.connect(g); g.connect(master); n.start(at(s)); n.stop(at(s + d + 0.02)); };
+  const radio = (s, d) => { const n = ac.createBufferSource(); n.buffer = NB; n.loop = true; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.6; f.frequency.setValueAtTime(1200, at(s)); f.frequency.linearRampToValueAtTime(3000, at(s + d));
+    const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(s)); g.gain.linearRampToValueAtTime(0.22, at(s + 0.02)); g.gain.setValueAtTime(0.22, at(s + d - 0.03)); g.gain.linearRampToValueAtTime(0.0001, at(s + d)); n.connect(f); f.connect(g); g.connect(master); n.start(at(s)); n.stop(at(s + d + 0.02));
+    const o = ac.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(900, at(s)); o.frequency.exponentialRampToValueAtTime(2600, at(s + d)); const og = ac.createGain(); og.gain.setValueAtTime(0.03, at(s)); og.gain.linearRampToValueAtTime(0.0001, at(s + d)); o.connect(og); og.connect(master); o.start(at(s)); o.stop(at(s + d)); };
+  CUTS.forEach(([s, fn], i) => { if (!fn) return; const d = CUTS[i + 1][0] - s; burst(s, 0.05, 'lowpass', 400, 1, 0.3);
+    if (fn === shotPencil) scratch(s, Math.min(0.5, d)); else if (fn === shotStrips) slide(s, d); else if (fn === shotDial) radio(s, d); });
+  KEYS_FAST.forEach((k, i) => { if (CUTS.some(([s, fn], j) => fn === shotLampsFast && k >= s && k < CUTS[j + 1][0])) { typeKey(k, 0.6); rotorClick(k + 0.02, 0.7); } else rotorClick(k, 0.35); });
+  // 8: hard transition
+  tone(8.0, 1.6, 70, 0.9, 'sine', 28); burst(8.0, 0.6, 'lowpass', 1800, 0.7, 0.5);
+  // lattice: cold shimmer + data ticks
+  [880, 1320, 1975].forEach((f, i) => { const o = ac.createOscillator(); o.type = 'sine'; o.frequency.value = f; const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(8.2)); g.gain.linearRampToValueAtTime(0.015, at(9)); g.gain.linearRampToValueAtTime(0.0001, at(12)); o.connect(g); g.connect(master); send(g, 0.8); o.start(at(8.2)); o.stop(at(12.05)); });
+  for (let s = 8.3; s < 11.9; s += 0.11) if (hash(s * 9) > 0.45) burst(s, 0.015, 'highpass', 6000, 1, 0.05);
+  // the chip: a cold electric whine, the blade, failure
+  { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(400, at(9.3)); o.frequency.exponentialRampToValueAtTime(1500, at(10.3)); o.frequency.setValueAtTime(1500, at(10.95)); o.frequency.exponentialRampToValueAtTime(180, at(11.6));
+    const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2200; f.Q.value = 2; const g = ac.createGain(); g.gain.setValueAtTime(0.0001, at(9.3)); g.gain.linearRampToValueAtTime(0.06, at(10.25)); g.gain.linearRampToValueAtTime(0.1, at(10.95)); g.gain.linearRampToValueAtTime(0.0001, at(11.7));
+    o.connect(f); f.connect(g); g.connect(master); send(g, 0.5); o.start(at(9.3)); o.stop(at(11.75)); }
+  burst(10.25, 0.5, 'highpass', 2500, 0.7, 0.35); tone(10.25, 0.4, 2400, 0.08, 'square', 600);
+  for (let i = 0; i < 8; i++) burst(10.95 + i * 0.05, 0.03, 'bandpass', 3000 + hash(i) * 3000, 4, 0.18);   // glitching out
+  tone(11.2, 1.4, 55, 0.7, 'sine', 40);                                                                   // the lattice holds
+  // 12-15: every lamp at once, dark, the lock
+  burst(12.62, 0.12, 'lowpass', 900, 1, 0.5); tone(12.65, 0.6, 110, 0.3, 'triangle', 90);
+  { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 100; const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 700; const g = ac.createGain();
+    g.gain.setValueAtTime(0.0001, at(12.65)); g.gain.linearRampToValueAtTime(0.1, at(12.75)); g.gain.setValueAtTime(0.1, at(13.08)); g.gain.exponentialRampToValueAtTime(0.0001, at(13.25)); o.connect(f); f.connect(g); g.connect(master); o.start(at(12.65)); o.stop(at(13.3)); }
+  burst(13.1, 0.2, 'lowpass', 500, 1, 0.35);
+  // the heavy lock-click
+  const L = 14.4;
+  burst(L - 0.12, 0.05, 'bandpass', 1800, 5, 0.25);
+  tone(L, 1.2, 62, 1.0, 'sine', 38); burst(L, 0.09, 'lowpass', 1200, 0.8, 0.8);
+  [[820, 0.6], [1290, 0.45], [2130, 0.3], [3440, 0.18]].forEach(([f, d]) => { const g = tone(L + 0.004, d, f, 0.09, 'sine'); send(g, 0.9); });
+  const cg = burst(L + 0.003, 0.03, 'bandpass', 4200, 6, 0.6); send(cg, 1);
+}
+async function renderAudioWav() {
+  const oac = new OfflineAudioContext(2, 48000 * DUR, 48000);
+  buildAudio(oac, oac.destination, 0);
+  const buf = await oac.startRendering();
+  const n = buf.length, ch = [buf.getChannelData(0), buf.getChannelData(1)];
+  const view = new DataView(new ArrayBuffer(44 + n * 4));
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); view.setUint32(4, 36 + n * 4, true); w(8, 'WAVE'); w(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 2, true);
+  view.setUint32(24, 48000, true); view.setUint32(28, 48000 * 4, true); view.setUint16(32, 4, true); view.setUint16(34, 16, true); w(36, 'data'); view.setUint32(40, n * 4, true);
+  for (let i = 0, o = 44; i < n; i++) for (let c = 0; c < 2; c++, o += 2) view.setInt16(o, Math.max(-1, Math.min(1, ch[c][i])) * 32767, true);
+  let bin = ''; const bytes = new Uint8Array(view.buffer); for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// ------------------------------------------------------------------ playback
+const ui = document.getElementById('ui'), bPlay = document.getElementById('play');
+let ac = null, startAt = 0, playing = false;
+bPlay.addEventListener('click', async () => {
+  if (playing) return; ac = ac || new AudioContext(); await ac.resume();
+  startAt = ac.currentTime + 0.15; buildAudio(ac, ac.destination, startAt); playing = true; ui.classList.add('hide');
+  (function loop() { const t = Math.max(0, ac.currentTime - startAt); render(Math.min(t, DUR - 1e-4)); if (t >= DUR) { playing = false; ui.classList.remove('hide'); return; } requestAnimationFrame(loop); })();
+});
+const img = s => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = s; });
+function noiseTile(a) { const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d'), id = g.createImageData(256, 256);
+  for (let i = 0; i < id.data.length; i += 4) { const v = Math.floor(hash(i * 0.37 + a) * 255); id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255; } g.putImageData(id, 0, 0); return c; }
+function paper() {                   // cream paper with fibres and foxing
+  const c = document.createElement('canvas'); c.width = 1600; c.height = 1000; const g = c.getContext('2d');
+  g.fillStyle = CREAM; g.fillRect(0, 0, 1600, 1000);
+  const id = g.getImageData(0, 0, 1600, 1000), d = id.data;
+  for (let i = 0; i < d.length; i += 4) { const n = (hash(i * 0.013) - 0.5) * 22; d[i] += n; d[i + 1] += n; d[i + 2] += n * 0.9; }
+  g.putImageData(id, 0, 0);
+  for (let i = 0; i < 900; i++) { g.strokeStyle = `rgba(120,100,70,${0.05 + hash(i) * 0.06})`; g.lineWidth = 1; const x = hash(i * 3) * 1600, y = hash(i * 5) * 1000, a = hash(i * 7) * 6.28, l = 6 + hash(i * 11) * 20; g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke(); }
+  for (let i = 0; i < 14; i++) { const x = hash(i * 13) * 1600, y = hash(i * 17) * 1000, r = 30 + hash(i * 19) * 120; const rg = g.createRadialGradient(x, y, 0, x, y, r); rg.addColorStop(0, 'rgba(160,110,50,.12)'); rg.addColorStop(1, 'rgba(160,110,50,0)'); g.fillStyle = rg; g.fillRect(x - r, y - r, r * 2, r * 2); }
+  return c;
+}
+window.render = render; window.renderAudioWav = renderAudioWav; window.DUR = DUR;
+window.ready = (async () => {
+  try { await document.fonts.load(`60px ${TYPE}`); } catch (e) {}
+  LOGO = await img('data:image/jpeg;base64,__LOGO__');
+  GRAIN = noiseTile(0); NOISE = noiseTile(7); PAPER = paper();
+  return true;
+})();
+window.ready.then(() => render(0.8));
+</script>
+</body>
+</html>
